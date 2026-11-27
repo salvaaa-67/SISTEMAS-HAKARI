@@ -1928,13 +1928,17 @@ class Boost(commands.Cog):
                     ),
                 )
 
-            if state is None:
+            if state is None and action != "call":
                 return await interaction.response.send_message(
                     "<:wrong:1554659471223947324> A família ainda não está configurada. Clique em **Editar Cargo** primeiro.",
                     ephemeral=True,
                 )
-            role = guild.get_role(state.get("role_id"))
-            if role is None:
+            role = (
+                guild.get_role(state.get("role_id"))
+                if state is not None and state.get("role_id")
+                else None
+            )
+            if role is None and action != "call":
                 return await interaction.response.send_message(
                     "<:wrong:1554659471223947324> O cargo da família não existe mais. Clique em **Editar Cargo** para recriá-lo.",
                     ephemeral=True,
@@ -1985,6 +1989,7 @@ class Boost(commands.Cog):
                     )
                 await interaction.response.defer()
                 try:
+                    await self.ensure_family_role(guild, interaction.user)
                     channel = await self.ensure_family_voice_channel(
                         guild, interaction.user
                     )
