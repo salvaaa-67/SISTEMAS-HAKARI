@@ -1324,7 +1324,10 @@ class Boost(commands.Cog):
         )
         return embed
 
-    @commands.command(name="cfamilia", description="Edita sua família.")
+    @commands.command(
+        name="cfamilia",
+        description="Edita sua família.",
+    )
     async def family_command(self, ctx: commands.Context) -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):
             return await ctx.send("<:wrong:1554659471223947324> Este comando só pode ser usado em um servidor.")
