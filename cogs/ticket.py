@@ -446,7 +446,7 @@ class Ticket(commands.Cog):
         self.pool = await create_pool()
         await self.pool.execute(
             """
-            CREATE TABLE IF NOT EXISTS amie_tickets (
+            CREATE TABLE IF NOT EXISTS hakari_tickets (
                 channel_id BIGINT PRIMARY KEY,
                 guild_id BIGINT NOT NULL,
                 opener_id BIGINT NOT NULL,
@@ -509,7 +509,7 @@ class Ticket(commands.Cog):
         if self.pool is None:
             raise RuntimeError("O banco de tickets ainda não está disponível.")
         return await self.pool.fetchrow(
-            "SELECT * FROM amie_tickets WHERE channel_id = $1 AND status = 'open'",
+            "SELECT * FROM hakari_tickets WHERE channel_id = $1 AND status = 'open'",
             channel_id,
         )
 
@@ -577,7 +577,7 @@ class Ticket(commands.Cog):
         try:
             await self.pool.execute(
                 """
-                INSERT INTO amie_tickets (
+                INSERT INTO hakari_tickets (
                     channel_id, guild_id, opener_id, ticket_type, status,
                     opened_at, last_activity_at
                 ) VALUES ($1, $2, $3, $4, 'open', $5, $5)
@@ -636,7 +636,7 @@ class Ticket(commands.Cog):
         except BaseException:
             await channel.delete(reason="Falha ao inicializar ticket")
             await self.pool.execute(
-                "DELETE FROM amie_tickets WHERE channel_id = $1", channel.id
+                "DELETE FROM hakari_tickets WHERE channel_id = $1", channel.id
             )
             raise
         return channel
@@ -645,7 +645,7 @@ class Ticket(commands.Cog):
         if self.pool is None:
             raise RuntimeError("O banco de tickets ainda não está disponível.")
         await self.pool.execute(
-            "UPDATE amie_tickets SET claimed_by = $1 WHERE channel_id = $2 AND status = 'open'",
+            "UPDATE hakari_tickets SET claimed_by = $1 WHERE channel_id = $2 AND status = 'open'",
             interaction.user.id,
             interaction.channel_id,
         )
@@ -765,7 +765,7 @@ class Ticket(commands.Cog):
                 flush=True,
             )
         await self.pool.execute(
-            "UPDATE amie_tickets SET status = 'closing' WHERE channel_id = $1 AND status = 'open'",
+            "UPDATE hakari_tickets SET status = 'closing' WHERE channel_id = $1 AND status = 'open'",
             int(ticket["channel_id"]),
         )
         if channel is not None:
@@ -773,12 +773,12 @@ class Ticket(commands.Cog):
                 await channel.delete(reason=f"Ticket fechado por {closed_by or 'sistema'}")
             except (discord.Forbidden, discord.HTTPException):
                 await self.pool.execute(
-                    "UPDATE amie_tickets SET status = 'open' WHERE channel_id = $1",
+                    "UPDATE hakari_tickets SET status = 'open' WHERE channel_id = $1",
                     int(ticket["channel_id"]),
                 )
                 raise
         await self.pool.execute(
-            "UPDATE amie_tickets SET status = 'closed', closed_at = $1 WHERE channel_id = $2",
+            "UPDATE hakari_tickets SET status = 'closed', closed_at = $1 WHERE channel_id = $2",
             int(closed_at.timestamp()),
             int(ticket["channel_id"]),
         )
@@ -794,7 +794,7 @@ class Ticket(commands.Cog):
             return
         rows = await self.pool.fetch(
             """
-            SELECT channel_id, guild_id FROM amie_tickets
+            SELECT channel_id, guild_id FROM hakari_tickets
             WHERE status IN ('open', 'closing')
             """
         )
@@ -807,7 +807,7 @@ class Ticket(commands.Cog):
             if channel is None:
                 await self.pool.execute(
                     """
-                    UPDATE amie_tickets SET status = 'closed',
+                    UPDATE hakari_tickets SET status = 'closed',
                         closed_at = COALESCE(closed_at, $1)
                     WHERE channel_id = $2 AND status IN ('open', 'closing')
                     """,
@@ -817,7 +817,7 @@ class Ticket(commands.Cog):
             else:
                 await self.pool.execute(
                     """
-                    UPDATE amie_tickets SET status = 'open'
+                    UPDATE hakari_tickets SET status = 'open'
                     WHERE channel_id = $1 AND status = 'closing'
                     """,
                     int(row["channel_id"]),
@@ -829,7 +829,7 @@ class Ticket(commands.Cog):
             return
         rows = await self.pool.fetch(
             """
-            SELECT * FROM amie_tickets
+            SELECT * FROM hakari_tickets
             WHERE guild_id = $1 AND opener_id = $2 AND status = 'open'
             """,
             member.guild.id,
@@ -855,7 +855,7 @@ class Ticket(commands.Cog):
         now = int(datetime.now(timezone.utc).timestamp())
         ticket = await self.pool.fetchrow(
             """
-            SELECT * FROM amie_tickets
+            SELECT * FROM hakari_tickets
             WHERE channel_id = $1 AND status = 'open'
             """,
             channel.id,
@@ -863,7 +863,7 @@ class Ticket(commands.Cog):
         if ticket is not None:
             await self.pool.execute(
                 """
-                UPDATE amie_tickets SET status = 'closing'
+                UPDATE hakari_tickets SET status = 'closing'
                 WHERE channel_id = $1 AND status = 'open'
                 """,
                 channel.id,
@@ -871,7 +871,7 @@ class Ticket(commands.Cog):
             await self.log_deleted_ticket(channel.guild, ticket, now)
         await self.pool.execute(
             """
-            UPDATE amie_tickets SET status = 'closed', closed_at = COALESCE(closed_at, $1)
+            UPDATE hakari_tickets SET status = 'closed', closed_at = COALESCE(closed_at, $1)
             WHERE channel_id = $2 AND status IN ('open', 'closing')
             """,
             now,
@@ -933,7 +933,7 @@ class Ticket(commands.Cog):
             return
         await self.pool.execute(
             """
-            UPDATE amie_tickets SET last_activity_at = $1
+            UPDATE hakari_tickets SET last_activity_at = $1
             WHERE channel_id = $2 AND status = 'open'
             """,
             int(datetime.now(timezone.utc).timestamp()),
@@ -947,7 +947,7 @@ class Ticket(commands.Cog):
         threshold = int(datetime.now(timezone.utc).timestamp()) - 3600
         rows = await self.pool.fetch(
             """
-            SELECT * FROM amie_tickets
+            SELECT * FROM hakari_tickets
             WHERE status = 'open' AND inactivity_warned = 0
               AND last_activity_at <= $1
             """,
@@ -961,7 +961,7 @@ class Ticket(commands.Cog):
             if not isinstance(channel, discord.TextChannel):
                 await self.pool.execute(
                     """
-                    UPDATE amie_tickets SET status = 'closed', closed_at = $1
+                    UPDATE hakari_tickets SET status = 'closed', closed_at = $1
                     WHERE channel_id = $2 AND status = 'open'
                     """,
                     int(datetime.now(timezone.utc).timestamp()),
@@ -989,7 +989,7 @@ class Ticket(commands.Cog):
                 )
                 continue
             await self.pool.execute(
-                "UPDATE amie_tickets SET inactivity_warned = 1 WHERE channel_id = $1 AND status = 'open'",
+                "UPDATE hakari_tickets SET inactivity_warned = 1 WHERE channel_id = $1 AND status = 'open'",
                 int(ticket["channel_id"]),
             )
 

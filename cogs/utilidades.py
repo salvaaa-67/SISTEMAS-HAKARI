@@ -359,7 +359,7 @@ class Utilities(commands.Cog):
         self.pool = await create_pool()
         await self.pool.execute(
             """
-            CREATE TABLE IF NOT EXISTS amie_marriages (
+            CREATE TABLE IF NOT EXISTS hakari_marriages (
                 guild_id BIGINT NOT NULL,
                 user_id BIGINT NOT NULL,
                 partner_id BIGINT NOT NULL,
@@ -382,7 +382,7 @@ class Utilities(commands.Cog):
         async with self.pool.acquire() as connection:
             async with connection.transaction():
                 existing = await connection.fetchrow(
-                    "SELECT user_id, partner_id, married_at FROM amie_marriages "
+                    "SELECT user_id, partner_id, married_at FROM hakari_marriages "
                     "WHERE guild_id = $1 AND "
                     "(user_id = $2 OR partner_id = $2 OR user_id = $3 OR partner_id = $3)",
                     guild_id,
@@ -397,7 +397,7 @@ class Utilities(commands.Cog):
                         return "already_married", int(existing["married_at"])
                     return "unavailable", None
                 await connection.execute(
-                    "INSERT INTO amie_marriages "
+                    "INSERT INTO hakari_marriages "
                     "(guild_id, user_id, partner_id, married_at) VALUES ($1, $2, $3, $4)",
                     guild_id,
                     proposer_id,
@@ -595,7 +595,7 @@ class Utilities(commands.Cog):
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         existing = await self.pool.fetchrow(
-            "SELECT user_id, partner_id, married_at FROM amie_marriages "
+            "SELECT user_id, partner_id, married_at FROM hakari_marriages "
             "WHERE guild_id = $1 AND "
             "(user_id = $2 OR partner_id = $2 OR user_id = $3 OR partner_id = $3)",
             guild.id,
@@ -656,7 +656,7 @@ class Utilities(commands.Cog):
         if action not in self.AFFECTION_ACTIONS:
             return await ctx.send("Escolha uma das ações carinhosas disponíveis.")
         marriage = await self.pool.fetchrow(
-            "SELECT user_id, partner_id FROM amie_marriages "
+            "SELECT user_id, partner_id FROM hakari_marriages "
             "WHERE guild_id = $1 AND "
             "((user_id = $2 AND partner_id = $3) OR (user_id = $3 AND partner_id = $2))",
             guild.id,
@@ -685,7 +685,7 @@ class Utilities(commands.Cog):
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         marriage = await self.pool.fetchrow(
-            "SELECT user_id, partner_id FROM amie_marriages "
+            "SELECT user_id, partner_id FROM hakari_marriages "
             "WHERE guild_id = $1 AND (user_id = $2 OR partner_id = $2)",
             guild.id,
             ctx.author.id,
@@ -693,7 +693,7 @@ class Utilities(commands.Cog):
         if marriage is None:
             return await ctx.send("Você não tem um casamento registrado neste servidor.")
         await self.pool.execute(
-            "DELETE FROM amie_marriages WHERE guild_id = $1 AND user_id = $2",
+            "DELETE FROM hakari_marriages WHERE guild_id = $1 AND user_id = $2",
             guild.id,
             marriage["user_id"],
         )

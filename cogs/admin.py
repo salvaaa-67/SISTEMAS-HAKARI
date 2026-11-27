@@ -392,7 +392,7 @@ class Admin(commands.Cog):
         self.pool = await create_pool()
         await self.pool.execute(
             """
-            CREATE TABLE IF NOT EXISTS amie_moderation_warnings (
+            CREATE TABLE IF NOT EXISTS hakari_moderation_warnings (
                 id BIGSERIAL PRIMARY KEY,
                 guild_id BIGINT NOT NULL,
                 member_id BIGINT NOT NULL,
@@ -404,7 +404,7 @@ class Admin(commands.Cog):
         )
         await self.pool.execute(
             """
-            CREATE TABLE IF NOT EXISTS amie_ban_history (
+            CREATE TABLE IF NOT EXISTS hakari_ban_history (
                 guild_id BIGINT NOT NULL,
                 user_id BIGINT NOT NULL,
                 ban_count INTEGER NOT NULL DEFAULT 0,
@@ -424,14 +424,14 @@ class Admin(commands.Cog):
             return
         now = int(discord.utils.utcnow().timestamp())
         expired = await self.pool.fetch(
-            "SELECT guild_id, user_id FROM amie_ban_history "
+            "SELECT guild_id, user_id FROM hakari_ban_history "
             "WHERE unban_at IS NOT NULL AND unban_at <= $1",
             now,
         )
         for row in expired:
             async with self._temporary_ban_lock:
                 latest_unban_at = await self.pool.fetchval(
-                    "SELECT unban_at FROM amie_ban_history "
+                    "SELECT unban_at FROM hakari_ban_history "
                     "WHERE guild_id = $1 AND user_id = $2",
                     row["guild_id"],
                     row["user_id"],
@@ -448,7 +448,7 @@ class Admin(commands.Cog):
                     )
                 except discord.NotFound:
                     await self.pool.execute(
-                        "UPDATE amie_ban_history SET unban_at = NULL "
+                        "UPDATE hakari_ban_history SET unban_at = NULL "
                         "WHERE guild_id = $1 AND user_id = $2",
                         row["guild_id"],
                         row["user_id"],
@@ -469,7 +469,7 @@ class Admin(commands.Cog):
                     )
                 else:
                     await self.pool.execute(
-                        "UPDATE amie_ban_history SET unban_at = NULL "
+                        "UPDATE hakari_ban_history SET unban_at = NULL "
                         "WHERE guild_id = $1 AND user_id = $2",
                         row["guild_id"],
                         row["user_id"],
@@ -532,7 +532,7 @@ class Admin(commands.Cog):
         async with pool.acquire() as connection:
             async with connection.transaction():
                 warning_id = await connection.fetchval(
-                    "INSERT INTO amie_moderation_warnings "
+                    "INSERT INTO hakari_moderation_warnings "
                     "(guild_id, member_id, moderator_id, reason, created_at) "
                     "VALUES ($1, $2, $3, $4, $5) RETURNING id",
                     guild_id,
@@ -551,11 +551,11 @@ class Admin(commands.Cog):
             return
         await self.pool.execute(
             """
-            INSERT INTO amie_ban_history
+            INSERT INTO hakari_ban_history
                 (guild_id, user_id, ban_count, last_banned_at)
             VALUES ($1, $2, 1, $3)
             ON CONFLICT(guild_id, user_id) DO UPDATE SET
-                ban_count = amie_ban_history.ban_count + 1,
+                ban_count = hakari_ban_history.ban_count + 1,
                 last_banned_at = excluded.last_banned_at
             """,
             guild.id,
@@ -568,7 +568,7 @@ class Admin(commands.Cog):
         if self.pool is None:
             return
         await self.pool.execute(
-            "UPDATE amie_ban_history SET unban_at = NULL "
+            "UPDATE hakari_ban_history SET unban_at = NULL "
             "WHERE guild_id = $1 AND user_id = $2",
             guild.id,
             user.id,
@@ -1049,14 +1049,14 @@ class Admin(commands.Cog):
         pool = self._moderation_pool()
         if warning_id is None:
             warning = await pool.fetchrow(
-                "SELECT id FROM amie_moderation_warnings "
+                "SELECT id FROM hakari_moderation_warnings "
                 "WHERE guild_id = $1 AND member_id = $2 ORDER BY id DESC LIMIT 1",
                 ctx.guild.id,
                 member.id,
             )
         else:
             warning = await pool.fetchrow(
-                "SELECT id FROM amie_moderation_warnings "
+                "SELECT id FROM hakari_moderation_warnings "
                 "WHERE guild_id = $1 AND member_id = $2 AND id = $3",
                 ctx.guild.id,
                 member.id,
@@ -1065,7 +1065,7 @@ class Admin(commands.Cog):
         if warning is None:
             return await ctx.send("Não encontrei advertências para remover.")
         await pool.execute(
-            "DELETE FROM amie_moderation_warnings WHERE id = $1 AND guild_id = $2",
+            "DELETE FROM hakari_moderation_warnings WHERE id = $1 AND guild_id = $2",
             warning["id"],
             ctx.guild.id,
         )
@@ -1110,7 +1110,7 @@ class Admin(commands.Cog):
         async with self._temporary_ban_lock:
             await self._moderation_pool().execute(
                 """
-                INSERT INTO amie_ban_history
+                INSERT INTO hakari_ban_history
                     (guild_id, user_id, ban_count, last_banned_at, unban_at)
                 VALUES ($1, $2, 0, $3, $4)
                 ON CONFLICT(guild_id, user_id) DO UPDATE SET
@@ -1125,7 +1125,7 @@ class Admin(commands.Cog):
                 await ctx.guild.ban(member, reason=reason)
             except discord.Forbidden:
                 await self._moderation_pool().execute(
-                    "UPDATE amie_ban_history SET unban_at = NULL "
+                    "UPDATE hakari_ban_history SET unban_at = NULL "
                     "WHERE guild_id = $1 AND user_id = $2",
                     ctx.guild.id,
                     member.id,
@@ -1133,7 +1133,7 @@ class Admin(commands.Cog):
                 return await ctx.send("Não tenho permissão para banir este membro.")
             except discord.HTTPException as error:
                 await self._moderation_pool().execute(
-                    "UPDATE amie_ban_history SET unban_at = NULL "
+                    "UPDATE hakari_ban_history SET unban_at = NULL "
                     "WHERE guild_id = $1 AND user_id = $2",
                     ctx.guild.id,
                     member.id,
@@ -1169,7 +1169,7 @@ class Admin(commands.Cog):
             return await ctx.send(f"Não foi possível consultar o banimento: {error}")
 
         row = await self._moderation_pool().fetchrow(
-            "SELECT ban_count, last_banned_at, unban_at FROM amie_ban_history "
+            "SELECT ban_count, last_banned_at, unban_at FROM hakari_ban_history "
             "WHERE guild_id = $1 AND user_id = $2",
             guild.id,
             user.id,
@@ -1237,7 +1237,7 @@ class Admin(commands.Cog):
             log.warning("Falha ao desbanir %s: %s", user.id, error)
             return await ctx.send(f"Não foi possível remover o banimento: {error}")
         await self._moderation_pool().execute(
-            "UPDATE amie_ban_history SET unban_at = NULL "
+            "UPDATE hakari_ban_history SET unban_at = NULL "
             "WHERE guild_id = $1 AND user_id = $2",
             ctx.guild.id,
             user.id,

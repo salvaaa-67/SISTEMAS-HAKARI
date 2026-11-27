@@ -58,7 +58,7 @@ intents = discord.Intents.all()
 # CLASSE PRINCIPAL DO BOT
 # ============================================================
 
-class AmieBot(commands.Bot):
+class HakariBot(commands.Bot):
     def __init__(self) -> None:
         super().__init__(
             command_prefix=COMMAND_PREFIX,
@@ -274,7 +274,7 @@ class AmieBot(commands.Bot):
 # INSTÂNCIA DO BOT
 # ============================================================
 
-bot = AmieBot()
+bot = HakariBot()
 
 
 @bot.tree.error
@@ -539,7 +539,7 @@ async def main() -> None:
             "A variável TOKEN não foi configurada no Render."
         )
 
-    print("🚀 Inicializando Amie...", flush=True)
+    print("🚀 Inicializando Hakari...", flush=True)
     print(f"📁 Diretório principal: {BASE_DIR}", flush=True)
     print(f"📁 Diretório das Cogs: {COGS_DIR}", flush=True)
     print(f"🆔 Application ID: {APPLICATION_ID}", flush=True)
@@ -585,7 +585,7 @@ if __name__ == "__main__":
 
     except KeyboardInterrupt:
         print(
-            "⚠️ Amie encerrado manualmente.",
+            "⚠️ Hakari encerrado manualmente.",
             flush=True,
         )
 
