@@ -26,7 +26,7 @@ from .quotes import (
 from .ticket import ticket_config_defaults, validate_ticket_config
 
 
-DEVELOPER_ID = 1344736884089426022
+DEVELOPER_ID = 1527458278106202245
 RANKING_INTRO_DESCRIPTION_MAX_LENGTH = 1500
 MAX_AI_AUDIO_VOICES = 25
 
