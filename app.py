@@ -25,6 +25,8 @@ COMMAND_PREFIX = ","
 BASE_DIR = Path(__file__).resolve().parent
 COGS_DIR = BASE_DIR / "cogs"
 
+OWNER_HAKARI = "1771" 
+
 
 # ============================================================
 # VALIDAÇÃO DAS VARIÁVEIS
@@ -322,7 +324,7 @@ async def on_app_command_error(
 # ============================================================
 # STATUS ROTATIVO
 
-@tasks.loop(seconds=35)
+@tasks.loop(seconds=10)
 async def trocar_status() -> None:
     try:
         # Bot conta quantos arquivos tem na pasta cogs
@@ -330,16 +332,10 @@ async def trocar_status() -> None:
 
         # A lista fica aqui dentro para calcular a latência atual a cada 35s
         status_atualizados = [
-            "feito por salvador, asta, salvador... ESSE CARA AI TLGD, TROCA DE NOME TODA HORA, pqp",
-            f"latencia: {round(bot.latency * 1000)}ms, acima de 100 pode se preocupar ja",
-            f"carai antes eu era um bot simples e agora eu tenho {total_cogs} sistemas ativos nesse exato momento, W",
-            "como e que ta a movimentaçao do grupo ai",
-            "ser um bot e legal sabia",
-            "papo de passa fome",
-            "seu @1 tem que namorar com voce por 5 anos(se nao ele te odeia)",
-            "ok google como fazer um bolo de cenoura sem cenoura",
-            "viado eu nunca vi como é ser um usuário do discord e interagir com a galera",
-            "To afirmemos, Afirmando vc né gata, Pq firma que não Airton"
+            f"Latência: {round(bot.latency * 1000)}ms",
+            f"{total_cogs} sistemas ativos agora",
+            f"Feito em Python por {OWNER_HAKARI}"
+            
         ]
 
         await bot.change_presence(
