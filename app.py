@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from keep_alive import keep_alive
+from cogs.database import close_pool
 
 
 # ============================================================
@@ -68,6 +69,12 @@ class AmieBot(commands.Bot):
         )
         self.guild_command_sync_attempted = False
         self.guild_command_sync_semaphore = asyncio.Semaphore(5)
+
+    async def close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            await close_pool()
 
     async def setup_hook(self) -> None:
         """

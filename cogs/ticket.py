@@ -447,15 +447,15 @@ class Ticket(commands.Cog):
         await self.pool.execute(
             """
             CREATE TABLE IF NOT EXISTS amie_tickets (
-                channel_id INTEGER PRIMARY KEY,
-                guild_id INTEGER NOT NULL,
-                opener_id INTEGER NOT NULL,
+                channel_id BIGINT PRIMARY KEY,
+                guild_id BIGINT NOT NULL,
+                opener_id BIGINT NOT NULL,
                 ticket_type TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'open',
-                claimed_by INTEGER,
-                opened_at INTEGER NOT NULL,
-                closed_at INTEGER,
-                last_activity_at INTEGER NOT NULL,
+                claimed_by BIGINT,
+                opened_at BIGINT NOT NULL,
+                closed_at BIGINT,
+                last_activity_at BIGINT NOT NULL,
                 inactivity_warned INTEGER NOT NULL DEFAULT 0
             )
             """
@@ -467,8 +467,6 @@ class Ticket(commands.Cog):
     async def cog_unload(self) -> None:
         if self.check_inactive_tickets.is_running():
             self.check_inactive_tickets.cancel()
-        if self.pool is not None:
-            await self.pool.close()
 
     def menu(self):
         return self.bot.get_cog("Menu")

@@ -393,32 +393,30 @@ class Admin(commands.Cog):
         await self.pool.execute(
             """
             CREATE TABLE IF NOT EXISTS amie_moderation_warnings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                member_id INTEGER NOT NULL,
-                moderator_id INTEGER NOT NULL,
+                id BIGSERIAL PRIMARY KEY,
+                guild_id BIGINT NOT NULL,
+                member_id BIGINT NOT NULL,
+                moderator_id BIGINT NOT NULL,
                 reason TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at BIGINT NOT NULL
             )
             """
         )
         await self.pool.execute(
             """
             CREATE TABLE IF NOT EXISTS amie_ban_history (
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
                 ban_count INTEGER NOT NULL DEFAULT 0,
-                last_banned_at INTEGER NOT NULL,
-                unban_at INTEGER,
+                last_banned_at BIGINT NOT NULL,
+                unban_at BIGINT,
                 PRIMARY KEY (guild_id, user_id)
             )
             """
         )
+
     async def cog_unload(self) -> None:
         self.expire_temporary_bans.cancel()
-        if self.pool is not None:
-            await self.pool.close()
-            self.pool = None
 
     @tasks.loop(seconds=30)
     async def expire_temporary_bans(self) -> None:
@@ -533,17 +531,16 @@ class Admin(commands.Cog):
         pool = self._moderation_pool()
         async with pool.acquire() as connection:
             async with connection.transaction():
-                await connection.execute(
+                warning_id = await connection.fetchval(
                     "INSERT INTO amie_moderation_warnings "
                     "(guild_id, member_id, moderator_id, reason, created_at) "
-                    "VALUES ($1, $2, $3, $4, $5)",
+                    "VALUES ($1, $2, $3, $4, $5) RETURNING id",
                     guild_id,
                     member_id,
                     moderator_id,
                     reason,
                     int(discord.utils.utcnow().timestamp()),
                 )
-                warning_id = await connection.fetchval("SELECT last_insert_rowid()")
         if warning_id is None:
             raise RuntimeError("Não foi possível recuperar o ID da advertência criada.")
         return int(warning_id)

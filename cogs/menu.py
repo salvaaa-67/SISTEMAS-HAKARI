@@ -15,6 +15,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .components_v2 import ComponentsV2View, components_v2
+from .database import create_pool
 from .quotes import (
     DEFAULT_QUOTE_STYLE,
     FONT_URLS,
@@ -2657,17 +2658,8 @@ class Menu(commands.Cog):
             except (OSError, json.JSONDecodeError) as error:
                 print(f"Não foi possível carregar as configurações locais: {error}")
 
-        database_url = os.getenv("DATABASE") or os.getenv("DATABASE_URL")
-        if not database_url:
-            return
         try:
-            self.pool = await asyncpg.create_pool(
-                dsn=database_url,
-                ssl="require",
-                min_size=1,
-                max_size=3,
-                command_timeout=20,
-            )
+            self.pool = await create_pool()
             await self.pool.execute(
                 """
                 CREATE TABLE IF NOT EXISTS amie_guild_config (
@@ -2712,12 +2704,10 @@ class Menu(commands.Cog):
                     else stored_config
                 )
         except Exception as error:
-            if self.pool is not None:
-                await self.pool.close()
-                self.pool = None
+            self.pool = None
             print(
                 "Não foi possível iniciar a persistência SQL do menu; "
-                f"usando arquivo local ({type(error).__name__})."
+                f"usando arquivo local ({type(error).__name__}: {error})."
             )
 
     async def save(self) -> None:
@@ -2753,8 +2743,7 @@ class Menu(commands.Cog):
                 )
 
     async def cog_unload(self) -> None:
-        if self.pool is not None:
-            await self.pool.close()
+        self.pool = None
 
     def get_value(self, guild_id: int, key: str, default=None):
         return self.config.get(str(guild_id), {}).get("settings", {}).get(key, default)

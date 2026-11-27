@@ -360,20 +360,15 @@ class Utilities(commands.Cog):
         await self.pool.execute(
             """
             CREATE TABLE IF NOT EXISTS amie_marriages (
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                partner_id INTEGER NOT NULL,
-                married_at INTEGER NOT NULL,
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                partner_id BIGINT NOT NULL,
+                married_at BIGINT NOT NULL,
                 PRIMARY KEY (guild_id, user_id),
                 UNIQUE (guild_id, partner_id)
             )
             """
         )
-
-    async def cog_unload(self) -> None:
-        if self.pool is not None:
-            await self.pool.close()
-            self.pool = None
 
     async def _accept_marriage(
         self,

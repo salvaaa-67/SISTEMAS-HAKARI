@@ -1,5 +1,4 @@
 import math
-import os
 import random
 import time
 
@@ -9,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .components_v2 import ComponentsV2View, components_v2
+from .database import create_pool
 
 MAX_XP = 160000
 
@@ -50,19 +50,8 @@ class Levels(commands.Cog):
         self.cooldown_time = 60 # 60 segundos de cooldown entre ganho de XP
 
     async def cog_load(self) -> None:
-        database_url = os.getenv("DATABASE") or os.getenv("DATABASE_URL")
-        if not database_url:
-            print("Sistema de XP indisponível: DATABASE não configurada.")
-            return
-
         try:
-            self.pool = await asyncpg.create_pool(
-                dsn=database_url,
-                ssl="require",
-                min_size=1,
-                max_size=5,
-                command_timeout=20,
-            )
+            self.pool = await create_pool()
             await self.pool.execute(
                 '''
                 CREATE TABLE IF NOT EXISTS amie_levels (
@@ -75,14 +64,8 @@ class Levels(commands.Cog):
                 '''
             )
         except Exception as error:
-            if self.pool is not None:
-                await self.pool.close()
-                self.pool = None
+            self.pool = None
             print(f"Não foi possível iniciar o banco do sistema de XP: {error}")
-
-    async def cog_unload(self) -> None:
-        if self.pool is not None:
-            await self.pool.close()
 
     def get_level(self, xp: int) -> int:
         return min(xp // 1000, 160)

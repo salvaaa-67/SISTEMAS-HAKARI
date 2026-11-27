@@ -1,5 +1,4 @@
 import asyncio
-import os
 import re
 from urllib.parse import urlsplit
 
@@ -9,6 +8,7 @@ from discord.ext import commands, tasks
 
 from .menu import DEVELOPER_ID, RANKING_INTRO_DESCRIPTION_MAX_LENGTH
 from .components_v2 import ComponentsV2View, components_v2
+from .database import create_pool
 
 
 LEGACY_CHANNELS = {
@@ -83,23 +83,8 @@ class Ranking(commands.Cog):
         self.update_semaphore = asyncio.Semaphore(5)
 
     async def cog_load(self) -> None:
-        database_url = os.getenv("DATABASE", "").strip()
-        database_variable = "DATABASE"
-        if not database_url:
-            database_url = os.getenv("DATABASE_URL", "").strip()
-            database_variable = "DATABASE_URL"
-        if not database_url:
-            print("Rankings indisponíveis: variável DATABASE não configurada.")
-            return
-
         try:
-            self.pool = await asyncpg.create_pool(
-                dsn=database_url,
-                ssl="require",
-                min_size=1,
-                max_size=5,
-                command_timeout=20,
-            )
+            self.pool = await create_pool()
             await self.pool.execute(
                 """
                 CREATE TABLE IF NOT EXISTS amie_rank_call (
@@ -133,13 +118,9 @@ class Ranking(commands.Cog):
                 """
             )
         except Exception as error:
-            if self.pool is not None:
-                await self.pool.close()
-                self.pool = None
-            database_host = urlsplit(database_url).hostname or "não identificado"
+            self.pool = None
             print(
-                "Não foi possível inicializar os rankings "
-                f"(variável={database_variable}, host={database_host}): "
+                "Não foi possível inicializar os rankings no PostgreSQL: "
                 f"{type(error).__name__}: {error}",
                 flush=True,
             )
@@ -151,8 +132,6 @@ class Ranking(commands.Cog):
 
     async def cog_unload(self) -> None:
         self.refresh_rankings.cancel()
-        if self.pool is not None:
-            await self.pool.close()
 
     def menu(self):
         return self.bot.get_cog("Menu")

@@ -1,5 +1,3 @@
-import os
-
 import aiohttp
 import asyncio
 import asyncpg
@@ -8,6 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .components_v2 import ComponentsV2View, components_v2
+from .database import create_pool
 
 
 ROBLOX_ICON = "<:c_roblox:1555606064890773554>"
@@ -83,18 +82,8 @@ class Roblox(commands.Cog):
         self.views_registered = False
 
     async def cog_load(self) -> None:
-        database_url = os.getenv("DATABASE") or os.getenv("DATABASE_URL")
-        if not database_url:
-            print("Avatares Roblox indisponíveis: DATABASE não configurada.")
-            return
         try:
-            self.pool = await asyncpg.create_pool(
-                dsn=database_url,
-                ssl="require",
-                min_size=1,
-                max_size=3,
-                command_timeout=20,
-            )
+            self.pool = await create_pool()
             await self.pool.execute(
                 """
                 CREATE TABLE IF NOT EXISTS roblox_avatar_posts (
@@ -120,17 +109,11 @@ class Roblox(commands.Cog):
                 """
             )
         except Exception as error:
-            if self.pool is not None:
-                await self.pool.close()
-                self.pool = None
+            self.pool = None
             print(
                 "Não foi possível iniciar o banco de avatares Roblox: "
                 f"{type(error).__name__}: {error}"
             )
-
-    async def cog_unload(self) -> None:
-        if self.pool is not None:
-            await self.pool.close()
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:

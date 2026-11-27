@@ -1,5 +1,4 @@
 import asyncio
-import os
 import tempfile
 from pathlib import Path
 
@@ -9,6 +8,7 @@ import discord
 from discord.ext import commands
 
 from .components_v2 import ComponentsV2View, components_v2
+from .database import create_pool
 
 
 MAX_IMAGE_BYTES = 1024 ** 3
@@ -315,18 +315,8 @@ class Insta(commands.Cog):
         self.views_registered = False
 
     async def cog_load(self) -> None:
-        database_url = os.getenv("DATABASE") or os.getenv("DATABASE_URL")
-        if not database_url:
-            print("Instagram indisponível: DATABASE não configurada.")
-            return
         try:
-            self.pool = await asyncpg.create_pool(
-                dsn=database_url,
-                ssl="require",
-                min_size=1,
-                max_size=5,
-                command_timeout=30,
-            )
+            self.pool = await create_pool()
             await self.pool.execute(
                 """
                 CREATE TABLE IF NOT EXISTS insta_posts (
@@ -365,17 +355,11 @@ class Insta(commands.Cog):
                 """
             )
         except Exception as error:
-            if self.pool is not None:
-                await self.pool.close()
-                self.pool = None
+            self.pool = None
             print(
                 "Não foi possível iniciar o banco do Instagram: "
                 f"{type(error).__name__}: {error}"
             )
-
-    async def cog_unload(self) -> None:
-        if self.pool is not None:
-            await self.pool.close()
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:

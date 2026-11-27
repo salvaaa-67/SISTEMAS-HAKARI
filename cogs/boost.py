@@ -1,10 +1,8 @@
 import asyncio
 from io import BytesIO
 import json
-import os
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import aiohttp
 import asyncpg
@@ -13,6 +11,7 @@ from PIL import Image, UnidentifiedImageError
 from discord.ext import commands
 
 from .components_v2 import ComponentsV2View, components_v2
+from .database import create_pool
 
 
 MANAGED_ROLE_PREFIXES = ("família -", "cargo -")
@@ -309,23 +308,8 @@ class Boost(commands.Cog):
             except (OSError, json.JSONDecodeError) as error:
                 print(f"Não foi possível carregar os dados do boost: {error}")
 
-        database_url = os.getenv("DATABASE", "").strip()
-        database_variable = "DATABASE"
-        if not database_url:
-            database_url = os.getenv("DATABASE_URL", "").strip()
-            database_variable = "DATABASE_URL"
-        if not database_url:
-            print("NeonDB indisponível para o cog boost: variável DATABASE não configurada.")
-            return
-
         try:
-            self.pool = await asyncpg.create_pool(
-                dsn=database_url,
-                ssl="require",
-                min_size=1,
-                max_size=5,
-                command_timeout=20,
-            )
+            self.pool = await create_pool()
             await self.pool.execute(
                 """
                 CREATE TABLE IF NOT EXISTS boost_role_owners (
@@ -355,13 +339,9 @@ class Boost(commands.Cog):
             await self.load_database_data()
             await self.load_role_icons()
         except Exception as error:
-            if self.pool is not None:
-                await self.pool.close()
-                self.pool = None
-            database_host = urlsplit(database_url).hostname or "não identificado"
+            self.pool = None
             print(
-                "Não foi possível inicializar o NeonDB no cog boost "
-                f"(variável={database_variable}, host={database_host}): "
+                "Não foi possível inicializar o PostgreSQL no cog boost: "
                 f"{type(error).__name__}: {error}"
             )
             return
@@ -376,10 +356,6 @@ class Boost(commands.Cog):
             self.bot.add_view(
                 self.personal_view(guild_id, owner_id, include_icon=True)
             )
-
-    async def cog_unload(self) -> None:
-        if self.pool is not None:
-            await self.pool.close()
 
     def save_local_data(self) -> None:
         try:
