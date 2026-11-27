@@ -6,9 +6,9 @@ class Resenha(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.command(name="averiguar", help="AVERIGUANDO RESENHA")
+    @commands.command(name="averiguar", help="Averigue a resenha👀.")
     async def averiguar(self, ctx):
-        mensagem = await ctx.send("<a:loading:1554658916741283990> averiguando a resenha do chat...")
+        mensagem = await ctx.send("<a:loading:1554658916741283990> Averiguando a resenha do chat...")
 
         await asyncio.sleep(5)
 

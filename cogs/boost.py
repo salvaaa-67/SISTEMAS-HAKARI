@@ -14,7 +14,7 @@ from .components_v2 import ComponentsV2View, components_v2
 from .database import create_pool
 
 
-MANAGED_ROLE_PREFIXES = ("família -", "cargo -")
+MANAGED_ROLE_PREFIXES = ("família de", "cargo de")
 
 
 class RoleEditModal(discord.ui.Modal):
@@ -1324,7 +1324,7 @@ class Boost(commands.Cog):
         )
         return embed
 
-    @commands.command(name="familia")
+    @commands.command(name="cfamilia", description="Edita sua família.")
     async def family_command(self, ctx: commands.Context) -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):
             return await ctx.send("<:wrong:1554659471223947324> Este comando só pode ser usado em um servidor.")
@@ -1406,7 +1406,7 @@ class Boost(commands.Cog):
             ),
         )
 
-    @commands.command(name="cargo")
+    @commands.command(name="cargo", description="Edita seu cargo customizado.")
     async def personal_role_command(self, ctx: commands.Context) -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):
             return await ctx.send("<:wrong:1554659471223947324> Este comando só pode ser usado em um servidor.")
