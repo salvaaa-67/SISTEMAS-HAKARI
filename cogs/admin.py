@@ -341,6 +341,11 @@ class BoostAssignmentDetailsView(BoostAssignmentView):
             boost.families[key] = {
                 "role_id": role.id,
                 "voice_channel_id": voice_channel_id,
+                "voice_settings": (
+                    previous_family.get("voice_settings", {})
+                    if previous_family is not None
+                    else {}
+                ),
             }
         else:
             boost.personal_roles[key] = role.id

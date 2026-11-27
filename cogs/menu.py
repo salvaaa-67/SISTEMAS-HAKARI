@@ -235,6 +235,7 @@ SETTINGS = {
             "family_position_lower": ("Referência abaixo dos cargos da família", "role"),
             "repair_below_role": ("Cargo que aciona o ajuste automático", "role"),
             "family_member_limit": ("Máximo de pessoas por família", "number"),
+            "family_call_category": ("Categoria das calls de família", "category"),
         },
     },
     "tomate": {
@@ -460,6 +461,9 @@ BOOST_SETTING_DESCRIPTIONS = {
     "family_member_limit": (
         "Quantidade máxima de pessoas na família, incluindo quem a criou."
     ),
+    "family_call_category": (
+        "Categoria usada para criar automaticamente as calls de família."
+    ),
 }
 
 BOOST_SETTING_OPTION_DESCRIPTIONS = {
@@ -471,6 +475,9 @@ BOOST_SETTING_OPTION_DESCRIPTIONS = {
     "family_position_lower": "Os cargos de família ficam logo acima deste cargo.",
     "repair_below_role": "Referência para o bot verificar e corrigir posições.",
     "family_member_limit": "Máximo de pessoas na família, incluindo você.",
+    "family_call_category": (
+        "Categoria onde as calls de família serão criadas automaticamente."
+    ),
 }
 
 WARN_PUNISHMENT_CHOICES = {
@@ -923,7 +930,7 @@ class SettingSelect(discord.ui.Select):
                     else "Selecione uma ou mais opções para aplicar."
                     if kind == "roles"
                     else "Selecione o item que será usado por este módulo."
-                    if kind in {"role", "channel"}
+                    if kind in {"role", "channel", "category"}
                     else "Revise o status atual e abra o editor."
                     if kind in {
                         "rank_intro",
@@ -1043,6 +1050,25 @@ class ChannelSettingSelect(discord.ui.ChannelSelect):
         view: MenuView = self.view
         channel_id = self.values[0].id if self.values else None
         await view.menu.set_value(interaction.guild_id, view.setting, channel_id)
+        view.rebuild()
+        await interaction.response.edit_message(
+            embeds=[], view=view.message_view(interaction.guild)
+        )
+
+
+class ChannelCategorySettingSelect(discord.ui.ChannelSelect):
+    def __init__(self):
+        super().__init__(
+            placeholder="Selecione a categoria das calls de família",
+            min_values=0,
+            max_values=1,
+            channel_types=[discord.ChannelType.category],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: MenuView = self.view
+        category_id = self.values[0].id if self.values else None
+        await view.menu.set_value(interaction.guild_id, view.setting, category_id)
         view.rebuild()
         await interaction.response.edit_message(
             embeds=[], view=view.message_view(interaction.guild)
@@ -2196,6 +2222,9 @@ class MenuView(ComponentsV2View):
         elif kind == "channel":
             channel = guild.get_channel(int(value)) if value else None
             display = channel.mention if channel else "Canal não configurado"
+        elif kind == "category":
+            category = guild.get_channel(int(value)) if value else None
+            display = category.name if category else "Categoria não configurada"
         elif kind == "toggle":
             display = "Ativado" if value else "Desativado"
         elif kind == "choice":
@@ -2241,6 +2270,8 @@ class MenuView(ComponentsV2View):
                 self.add_item(ChoiceSettingSelect(self))
             elif kind == "channel":
                 self.add_item(ChannelSettingSelect(self))
+            elif kind == "category":
+                self.add_item(ChannelCategorySettingSelect())
             elif kind == "quotes_style":
                 self.add_item(QuoteStyleButton())
             elif kind == "number":
