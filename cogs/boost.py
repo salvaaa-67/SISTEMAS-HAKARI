@@ -591,6 +591,7 @@ class FamilyCallUserSelect(discord.ui.UserSelect):
                 ephemeral=True,
             )
 
+        await interaction.response.defer(ephemeral=True)
         settings = self.cog.voice_settings(state)
         previous = copy.deepcopy(settings)
         if self.mode == "block":
@@ -658,7 +659,7 @@ class FamilyCallUserSelect(discord.ui.UserSelect):
                 message = "O Discord não conseguiu atualizar as permissões da call."
             else:
                 message = "As permissões foram revertidas porque não consegui salvar as alterações."
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"<:wrong:1554659471223947324> {message}",
                 ephemeral=True,
             )
@@ -682,7 +683,7 @@ class FamilyCallUserSelect(discord.ui.UserSelect):
                     f"não pôde ser atualizado: {error}",
                     flush=True,
                 )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "<:correct:1554659481512841267> Permissões da call atualizadas.",
             ephemeral=True,
         )
@@ -919,7 +920,11 @@ class Boost(commands.Cog):
 
     def voice_settings(self, state: dict) -> dict:
         settings = state.setdefault("voice_settings", {})
-        settings.setdefault("private", True)
+        if "privacy_configured" not in settings:
+            settings["private"] = None
+            settings["privacy_configured"] = False
+        else:
+            settings.setdefault("private", None)
         settings.setdefault("permanent_lock", False)
         settings.setdefault("allowed_user_ids", [])
         settings.setdefault("blocked_user_ids", [])
@@ -1388,7 +1393,9 @@ class Boost(commands.Cog):
             ("Alterar nome", discord.ButtonStyle.primary, "call_name"),
             ("Limite de pessoas", discord.ButtonStyle.primary, "call_limit"),
             (
-                "Deixar pública" if settings.get("private", True) else "Deixar privada",
+                "Deixar pública"
+                if settings.get("private") is True
+                else "Tornar privada",
                 discord.ButtonStyle.secondary,
                 "call_privacy",
             ),
@@ -1717,20 +1724,28 @@ class Boost(commands.Cog):
         state: dict,
         owner_id: int,
         previous_settings: dict,
+        *,
+        update_privacy: bool = False,
     ) -> None:
         role = guild.get_role(state.get("role_id"))
         if role is None:
             raise ValueError("O cargo da família não existe.")
         settings = self.voice_settings(state)
-        is_private = bool(settings.get("private", True))
-        await channel.set_permissions(
-            guild.default_role,
-            overwrite=discord.PermissionOverwrite(
-                view_channel=not is_private,
-                connect=not is_private,
-            ),
-            reason="Atualizando a privacidade da call da família",
-        )
+        if update_privacy:
+            is_private = settings.get("private") is True
+            overwrite = (
+                discord.PermissionOverwrite(
+                    view_channel=not is_private,
+                    connect=not is_private,
+                )
+                if settings.get("privacy_configured", False)
+                else None
+            )
+            await channel.set_permissions(
+                guild.default_role,
+                overwrite=overwrite,
+                reason="Atualizando a privacidade da call da família",
+            )
         await channel.set_permissions(
             role,
             overwrite=discord.PermissionOverwrite(
@@ -1804,13 +1819,9 @@ class Boost(commands.Cog):
                     "Configure uma categoria válida em `/menu` > **Sistema de Boost** > **Categoria das calls de família**."
                 )
 
-            settings = self.voice_settings(state)
+            self.voice_settings(state)
             role = guild.get_role(state["role_id"])
             overwrites = {
-                guild.default_role: discord.PermissionOverwrite(
-                    view_channel=not settings.get("private", True),
-                    connect=not settings.get("private", True),
-                ),
                 role: discord.PermissionOverwrite(
                     view_channel=True,
                     connect=True,
@@ -2065,7 +2076,8 @@ class Boost(commands.Cog):
                 settings = self.voice_settings(state)
                 previous = copy.deepcopy(settings)
                 if action == "call_privacy":
-                    settings["private"] = not settings.get("private", True)
+                    settings["private"] = not bool(settings.get("private"))
+                    settings["privacy_configured"] = True
                 elif action == "call_lock":
                     settings["permanent_lock"] = not settings.get(
                         "permanent_lock", False
@@ -2078,14 +2090,24 @@ class Boost(commands.Cog):
                 await interaction.response.defer()
                 try:
                     await self.apply_voice_overwrites(
-                        guild, channel, state, owner_id, previous
+                        guild,
+                        channel,
+                        state,
+                        owner_id,
+                        previous,
+                        update_privacy=action == "call_privacy",
                     )
                     await self.save()
                 except (discord.Forbidden, discord.HTTPException) as error:
                     state["voice_settings"] = previous
                     try:
                         await self.apply_voice_overwrites(
-                            guild, channel, state, owner_id, settings
+                            guild,
+                            channel,
+                            state,
+                            owner_id,
+                            settings,
+                            update_privacy=action == "call_privacy",
                         )
                     except discord.HTTPException as rollback_error:
                         print(
@@ -2106,7 +2128,12 @@ class Boost(commands.Cog):
                     state["voice_settings"] = previous
                     try:
                         await self.apply_voice_overwrites(
-                            guild, channel, state, owner_id, settings
+                            guild,
+                            channel,
+                            state,
+                            owner_id,
+                            settings,
+                            update_privacy=action == "call_privacy",
                         )
                     except discord.HTTPException as rollback_error:
                         print(
@@ -2250,7 +2277,8 @@ class Boost(commands.Cog):
         channel_id = state.get("voice_channel_id")
         channel = guild.get_channel(channel_id) if channel_id else None
         settings = self.voice_settings(state) if state else {
-            "private": True,
+            "private": None,
+            "privacy_configured": False,
             "permanent_lock": False,
             "allowed_user_ids": [],
             "blocked_user_ids": [],
@@ -2262,7 +2290,7 @@ class Boost(commands.Cog):
                 f"Call: {channel.mention if isinstance(channel, discord.VoiceChannel) else 'não criada'}\n"
                 f"Nome: **{channel.name if isinstance(channel, discord.VoiceChannel) else '—'}**\n"
                 f"Limite: **{channel.user_limit if isinstance(channel, discord.VoiceChannel) and channel.user_limit else 'sem limite'}**\n"
-                f"Privacidade: **{'Privada' if settings.get('private', True) else 'Pública'}**\n"
+                f"Privacidade: **{'Privada' if settings.get('private') is True else 'Pública' if settings.get('private') is False else 'Padrão da categoria'}**\n"
                 f"Bloqueio permanente: **{'Ativado' if settings.get('permanent_lock') else 'Desativado'}**"
             ),
             color=discord.Color.blurple(),
@@ -2425,11 +2453,14 @@ class Boost(commands.Cog):
             )
 
         await interaction.followup.send(
-            f"Call configurada: {channel.mention}. Use os botões para gerenciar nome, limite, privacidade e acesso.",
             view=components_v2(
                 self.family_call_embed(interaction.guild, interaction.user.id),
                 view=self.family_call_view(
                     interaction.guild.id, interaction.user.id
+                ),
+                content=(
+                    f"Call configurada: {channel.mention}. Use os botões para "
+                    "gerenciar nome, limite, privacidade e acesso."
                 ),
             ),
             ephemeral=True,
