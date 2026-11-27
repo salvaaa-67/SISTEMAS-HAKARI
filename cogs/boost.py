@@ -1256,7 +1256,8 @@ class Boost(commands.Cog):
             if not settings.get("permanent_lock", False):
                 return
             if (
-                member.id == owner_id
+                member.bot
+                or member.id == owner_id
                 or member.guild_permissions.administrator
                 or member.id in settings.get("authorized_user_ids", [])
             ):
@@ -1736,7 +1737,7 @@ class Boost(commands.Cog):
             overwrite = (
                 discord.PermissionOverwrite(
                     view_channel=not is_private,
-                    connect=not is_private,
+                    connect=False,
                 )
                 if settings.get("privacy_configured", False)
                 else None
