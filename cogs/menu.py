@@ -1720,6 +1720,35 @@ class RestrictedAreaButton(discord.ui.Button):
         )
 
 
+class DeveloperPersonalRoleButton(discord.ui.Button):
+    def __init__(self, menu: "Menu"):
+        super().__init__(
+            label="Associar cargo pessoal",
+            style=discord.ButtonStyle.success,
+            row=4,
+        )
+        self.menu = menu
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != DEVELOPER_ID:
+            return await interaction.response.send_message(
+                "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
+            )
+
+        from .admin import Admin, BoostAssignmentDetailsView
+
+        admin = self.menu.bot.get_cog("Admin")
+        if not isinstance(admin, Admin):
+            return await interaction.response.send_message(
+                "O painel de administração não está disponível.", ephemeral=True
+            )
+        await interaction.response.send_message(
+            "Selecione o cargo pessoal e a pessoa que será sua dona.",
+            view=BoostAssignmentDetailsView(admin, "personal"),
+            ephemeral=True,
+        )
+
+
 class DeveloperActionSelect(discord.ui.Select):
     def __init__(self):
         super().__init__(
@@ -1870,6 +1899,7 @@ class DeveloperToolsView(ComponentsV2View):
         self.add_item(self.previous_page_button)
         self.add_item(self.next_page_button)
         self.add_item(RunDeveloperActionButton())
+        self.add_item(DeveloperPersonalRoleButton(menu))
         self.add_item(BackButton(menu))
         self.refresh_guild_page_buttons()
 
@@ -3174,6 +3204,7 @@ class Menu(commands.Cog):
                 "• Resetar as configurações de todos os servidores\n"
                 "• Sincronizar comandos globais\n"
                 "• Sair de um servidor e apagar somente os dados dele\n"
+                "• Associar um cargo pessoal a uma pessoa\n"
                 "Para essa ação, selecione um servidor; use a paginação para ver todos."
             ),
             inline=True,

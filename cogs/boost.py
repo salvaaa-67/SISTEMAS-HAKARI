@@ -426,18 +426,18 @@ class FamilyCallModal(discord.ui.Modal):
         owner_id: int,
         channel: discord.VoiceChannel,
         attribute: str,
-        panel_message: discord.Message | None,
+        panel_interaction: discord.Interaction | None,
     ):
         self.cog = cog
         self.guild_id = guild_id
         self.owner_id = owner_id
         self.channel_id = channel.id
         self.attribute = attribute
-        self.panel_message = panel_message
+        self.panel_interaction = panel_interaction
         self.value_input = discord.ui.TextInput(
-            label="Nome da call" if attribute == "name" else "Limite de pessoas (1 a 99)",
-            default=channel.name if attribute == "name" else str(channel.user_limit or 99),
-            placeholder="Digite o novo nome" if attribute == "name" else "1 a 99",
+            label="Nome da call" if attribute == "name" else "Limite de pessoas (0 a 99)",
+            default=channel.name if attribute == "name" else str(channel.user_limit),
+            placeholder="Digite o novo nome" if attribute == "name" else "0 a 99",
             min_length=1,
             max_length=100 if attribute == "name" else 2,
             required=True,
@@ -478,46 +478,38 @@ class FamilyCallModal(discord.ui.Modal):
                 )
             changes = {"name": value}
         else:
-            try:
-                limit = int(self.value_input.value)
-            except ValueError:
-                limit = 0
-            if not 1 <= limit <= 99:
+            limit_text = self.value_input.value.strip()
+            if not limit_text.isdecimal() or not 0 <= int(limit_text) <= 99:
                 return await interaction.response.send_message(
-                    "<:wrong:1554659471223947324> O limite precisa ser um número entre 1 e 99.",
+                    "<:wrong:1554659471223947324> O limite precisa ser um número entre 0 e 99.",
                     ephemeral=True,
                 )
-            changes = {"user_limit": limit}
+            changes = {"user_limit": int(limit_text)}
 
+        await interaction.response.defer(ephemeral=True)
         try:
-            await channel.edit(
+            updated_channel = await channel.edit(
                 **changes,
                 reason=f"Call da família atualizada por {interaction.user}",
             )
         except discord.Forbidden:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "<:wrong:1554659471223947324> Não tenho permissão para editar esta call.",
                 ephemeral=True,
             )
         except discord.HTTPException:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "<:wrong:1554659471223947324> O Discord não conseguiu atualizar a call. Tente novamente.",
                 ephemeral=True,
             )
 
-        await interaction.response.defer(ephemeral=True)
-        if self.panel_message is not None:
+        if self.panel_interaction is not None:
             try:
-                await self.panel_message.edit(
-                    embeds=[],
-                    view=components_v2(
-                        self.cog.family_call_embed(
-                            interaction.guild, self.owner_id
-                        ),
-                        view=self.cog.family_call_view(
-                            self.guild_id, self.owner_id
-                        ),
-                    ),
+                await self.cog.edit_family_call_panel(
+                    self.panel_interaction,
+                    interaction.guild,
+                    self.owner_id,
+                    channel=updated_channel,
                 )
             except discord.HTTPException as error:
                 print(
@@ -526,11 +518,83 @@ class FamilyCallModal(discord.ui.Modal):
                     flush=True,
                 )
                 return await interaction.followup.send(
-                    "<:correct:1554659481512841267> Call atualizada, mas não consegui atualizar o painel. Execute `/ccall` novamente.",
+                    "<:correct:1554659481512841267> A alteração foi salva mas não consegui atualizar a embed. Rode `/ccall` novamente.",
                     ephemeral=True,
                 )
         await interaction.followup.send(
             "<:correct:1554659481512841267> Call atualizada.", ephemeral=True
+        )
+
+
+class FamilyCallStatusModal(discord.ui.Modal):
+    def __init__(
+        self,
+        cog: "Boost",
+        guild_id: int,
+        owner_id: int,
+        channel: discord.VoiceChannel,
+    ):
+        self.cog = cog
+        self.guild_id = guild_id
+        self.owner_id = owner_id
+        self.channel_id = channel.id
+        self.status_input = discord.ui.TextInput(
+            label="Status da call",
+            placeholder="Digite o status que será exibido na call",
+            min_length=1,
+            max_length=100,
+            required=True,
+        )
+        super().__init__(title="Adicionar status à call")
+        self.add_item(self.status_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.owner_id or not self.cog.can_manage_family(
+            interaction.user
+        ):
+            return await interaction.response.send_message(
+                "<:wrong:1554659471223947324> Você não tem mais permissão para editar esta call.",
+                ephemeral=True,
+            )
+        if interaction.guild_id != self.guild_id or interaction.guild is None:
+            return await interaction.response.send_message(
+                "<:wrong:1554659471223947324> Este painel não pertence a este servidor.",
+                ephemeral=True,
+            )
+        channel = interaction.guild.get_channel(self.channel_id)
+        if not isinstance(channel, discord.VoiceChannel):
+            return await interaction.response.send_message(
+                "<:wrong:1554659471223947324> A call não existe mais.",
+                ephemeral=True,
+            )
+
+        status = self.status_input.value
+        if not status.strip():
+            return await interaction.response.send_message(
+                "<:wrong:1554659471223947324> O status não pode ficar vazio.",
+                ephemeral=True,
+            )
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await channel.edit(
+                status=status,
+                reason=f"Status da call atualizado por {interaction.user}",
+            )
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "<:wrong:1554659471223947324> Não tenho permissão para atualizar o status desta call.",
+                ephemeral=True,
+            )
+        except discord.HTTPException:
+            return await interaction.followup.send(
+                "<:wrong:1554659471223947324> O Discord não conseguiu atualizar o status da call.",
+                ephemeral=True,
+            )
+
+        await interaction.followup.send(
+            "<:correct:1554659481512841267> Status da call atualizado.",
+            ephemeral=True,
         )
 
 
@@ -970,15 +1034,10 @@ class Boost(commands.Cog):
         if not isinstance(member, discord.Member):
             return False
         vip_role = self.configured_role_id(member.guild, "vip_personal_role")
-        saved_role_id = self.personal_roles.get(self.key(member.guild.id, member.id))
-        has_saved_role = (
-            saved_role_id is not None
-            and member.guild.get_role(int(saved_role_id)) is not None
-        )
         return (
-            has_saved_role
-            or self.can_manage_family(member)
+            self.can_manage_family(member)
             or self.has_role(member, vip_role)
+            or self.is_booster(member)
         )
 
     def family_access_message(self, member: discord.abc.User) -> str:
@@ -1393,6 +1452,7 @@ class Boost(commands.Cog):
         buttons = [
             ("Alterar nome", discord.ButtonStyle.primary, "call_name"),
             ("Limite de pessoas", discord.ButtonStyle.primary, "call_limit"),
+            ("Adicionar status", discord.ButtonStyle.primary, "call_status"),
             (
                 "Deixar pública"
                 if settings.get("private") is True
@@ -1734,35 +1794,23 @@ class Boost(commands.Cog):
         settings = self.voice_settings(state)
         if update_privacy:
             is_private = settings.get("private") is True
-            overwrite = (
-                discord.PermissionOverwrite(
-                    view_channel=not is_private,
-                    connect=False,
+            if settings.get("privacy_configured", False):
+                await self.set_connect_permission(
+                    channel,
+                    guild.default_role,
+                    not is_private,
+                    reason="Atualizando a privacidade da call da família",
                 )
-                if settings.get("privacy_configured", False)
-                else None
-            )
-            await channel.set_permissions(
-                guild.default_role,
-                overwrite=overwrite,
-                reason="Atualizando a privacidade da call da família",
-            )
-        await channel.set_permissions(
+        await self.set_connect_permission(
+            channel,
             role,
-            overwrite=discord.PermissionOverwrite(
-                view_channel=True,
-                connect=True,
-                speak=True,
-            ),
+            True,
             reason="Permitindo o acesso do cargo da família à call",
         )
-        await channel.set_permissions(
+        await self.set_connect_permission(
+            channel,
             guild.get_member(owner_id) or discord.Object(id=owner_id),
-            overwrite=discord.PermissionOverwrite(
-                view_channel=True,
-                connect=True,
-                speak=True,
-            ),
+            True,
             reason="Permitindo o acesso do dono à call da família",
         )
 
@@ -1780,23 +1828,43 @@ class Boost(commands.Cog):
         for user_id in current_ids | previous_ids:
             target = discord.Object(id=int(user_id))
             if user_id in blocked_ids:
-                overwrite = discord.PermissionOverwrite(
-                    view_channel=False,
-                    connect=False,
-                )
+                connect = False
             elif user_id in allowed_ids:
-                overwrite = discord.PermissionOverwrite(
-                    view_channel=True,
-                    connect=True,
-                    speak=True,
-                )
+                connect = True
             else:
-                overwrite = None
-            await channel.set_permissions(
+                connect = None
+            await self.set_connect_permission(
+                channel,
                 target,
-                overwrite=overwrite,
+                connect,
                 reason="Atualizando acesso individual à call da família",
             )
+
+    async def set_connect_permission(
+        self,
+        channel: discord.VoiceChannel,
+        target: discord.Role | discord.Member | discord.Object,
+        value: bool | None,
+        *,
+        reason: str,
+    ) -> None:
+        existing_target = next(
+            (
+                overwrite_target
+                for overwrite_target in channel.overwrites
+                if overwrite_target.id == target.id
+            ),
+            None,
+        )
+        overwrite = channel.overwrites_for(existing_target or target)
+        overwrite.connect = value
+        if overwrite.is_empty():
+            if existing_target is not None:
+                await channel.set_permissions(
+                    existing_target, overwrite=None, reason=reason
+                )
+            return
+        await channel.set_permissions(target, overwrite=overwrite, reason=reason)
 
     async def ensure_family_voice_channel(
         self, guild: discord.Guild, owner: discord.Member
@@ -1823,16 +1891,8 @@ class Boost(commands.Cog):
             self.voice_settings(state)
             role = guild.get_role(state["role_id"])
             overwrites = {
-                role: discord.PermissionOverwrite(
-                    view_channel=True,
-                    connect=True,
-                    speak=True,
-                ),
-                owner: discord.PermissionOverwrite(
-                    view_channel=True,
-                    connect=True,
-                    speak=True,
-                ),
+                role: discord.PermissionOverwrite(connect=True),
+                owner: discord.PermissionOverwrite(connect=True),
             }
             channel = await guild.create_voice_channel(
                 name=f"família-{owner.display_name}"[:100],
@@ -2029,13 +2089,20 @@ class Boost(commands.Cog):
                         "<:wrong:1554659471223947324> A call não pôde ser registrada no banco de dados.",
                         ephemeral=True,
                     )
-                await interaction.message.edit(
-                    embeds=[],
-                    view=components_v2(
-                        self.family_call_embed(guild, owner_id),
-                        view=self.family_call_view(guild_id, owner_id),
-                    ),
-                )
+                try:
+                    await self.edit_family_call_panel(
+                        interaction, guild, owner_id
+                    )
+                except discord.HTTPException as error:
+                    print(
+                        f"Call {channel.id} preparada, mas o painel não pôde "
+                        f"ser atualizado: {error}",
+                        flush=True,
+                    )
+                    return await interaction.followup.send(
+                        "<:correct:1554659481512841267> A alteração foi salva mas não consegui atualizar a embed. Rode `/ccall` novamente.",
+                        ephemeral=True,
+                    )
                 return await interaction.followup.send(
                     f"<:correct:1554659481512841267> Call pronta: {channel.mention}.",
                     ephemeral=True,
@@ -2048,6 +2115,15 @@ class Boost(commands.Cog):
                         "<:wrong:1554659471223947324> A call não existe. Clique em **Editar Call** para criá-la.",
                         ephemeral=True,
                     )
+                if action == "call_status":
+                    return await interaction.response.send_modal(
+                        FamilyCallStatusModal(
+                            self,
+                            guild_id,
+                            owner_id,
+                            channel,
+                        )
+                    )
                 if action in {"call_name", "call_limit"}:
                     return await interaction.response.send_modal(
                         FamilyCallModal(
@@ -2056,7 +2132,7 @@ class Boost(commands.Cog):
                             owner_id,
                             channel,
                             "name" if action == "call_name" else "limit",
-                            interaction.message,
+                            interaction,
                         )
                     )
                 if action in {
@@ -2151,13 +2227,20 @@ class Boost(commands.Cog):
                         "<:wrong:1554659471223947324> Não consegui salvar as configurações; as alterações foram revertidas.",
                         ephemeral=True,
                     )
-                await interaction.message.edit(
-                    embeds=[],
-                    view=components_v2(
-                        self.family_call_embed(guild, owner_id),
-                        view=self.family_call_view(guild_id, owner_id),
-                    ),
-                )
+                try:
+                    await self.edit_family_call_panel(
+                        interaction, guild, owner_id
+                    )
+                except discord.HTTPException as error:
+                    print(
+                        f"Configuração da call {channel.id} salva, mas o painel "
+                        f"não pôde ser atualizado: {error}",
+                        flush=True,
+                    )
+                    return await interaction.followup.send(
+                        "<:correct:1554659481512841267> A alteração foi salva mas não consegui atualizar a embed. Rode `/ccall` novamente.",
+                        ephemeral=True,
+                    )
                 return await interaction.followup.send(
                     "<:correct:1554659481512841267> Configuração da call atualizada.",
                     ephemeral=True,
@@ -2272,11 +2355,16 @@ class Boost(commands.Cog):
         return embed
 
     def family_call_embed(
-        self, guild: discord.Guild, owner_id: int
+        self,
+        guild: discord.Guild,
+        owner_id: int,
+        channel_override: discord.VoiceChannel | None = None,
     ) -> discord.Embed:
         state = self.families.get(self.key(guild.id, owner_id), {})
         channel_id = state.get("voice_channel_id")
-        channel = guild.get_channel(channel_id) if channel_id else None
+        channel = channel_override or (
+            guild.get_channel(channel_id) if channel_id else None
+        )
         settings = self.voice_settings(state) if state else {
             "private": None,
             "privacy_configured": False,
@@ -2307,6 +2395,22 @@ class Boost(commands.Cog):
         )
         embed.set_footer(text=f"Família de {guild.get_member(owner_id) or owner_id}")
         return embed
+
+    async def edit_family_call_panel(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        owner_id: int,
+        *,
+        channel: discord.VoiceChannel | None = None,
+    ) -> None:
+        await interaction.edit_original_response(
+            embeds=[],
+            view=components_v2(
+                self.family_call_embed(guild, owner_id, channel),
+                view=self.family_call_view(guild.id, owner_id),
+            ),
+        )
 
     def personal_role_embed(
         self, guild: discord.Guild, owner_id: int, role: discord.Role
