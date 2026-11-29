@@ -14,7 +14,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .components_v2 import ComponentsV2View, components_v2
+from .components_v2 import (
+    ComponentsV2View,
+    HotReloadAwareModal,
+    HotReloadAwareView,
+    components_v2,
+)
 from .database import create_pool
 from .quotes import (
     DEFAULT_QUOTE_STYLE,
@@ -29,6 +34,12 @@ from .ticket import ticket_config_defaults, validate_ticket_config
 DEVELOPER_ID = 1527458278106202245
 RANKING_INTRO_DESCRIPTION_MAX_LENGTH = 1500
 MAX_AI_AUDIO_VOICES = 25
+DEVELOPER_PRESENCE_STATUSES = {
+    "status_dnd": ("Não perturbe (DND)", discord.Status.dnd),
+    "status_online": ("Online", discord.Status.online),
+    "status_idle": ("Ausente", discord.Status.idle),
+    "status_invisible": ("Invisível", discord.Status.invisible),
+}
 
 FISH_PUBLIC_VOICE_SPECS = (
     {
@@ -488,7 +499,7 @@ WARN_PUNISHMENT_CHOICES = {
 }
 
 
-class NumberSettingModal(discord.ui.Modal):
+class NumberSettingModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int, key: str, label: str):
         super().__init__(title=f"Configurar {label}")
         self.menu = menu
@@ -525,7 +536,7 @@ class NumberSettingModal(discord.ui.Modal):
         )
 
 
-class TextSettingModal(discord.ui.Modal):
+class TextSettingModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int, key: str, label: str):
         super().__init__(title=f"Configurar {label}"[:45])
         self.menu = menu
@@ -557,7 +568,7 @@ class TextSettingModal(discord.ui.Modal):
         )
 
 
-class TicketConfigModal(discord.ui.Modal):
+class TicketConfigModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int):
         super().__init__(title="Configurar sistema de tickets")
         self.menu = menu
@@ -593,7 +604,7 @@ class TicketConfigModal(discord.ui.Modal):
         )
 
 
-class WelcomeTextModal(discord.ui.Modal):
+class WelcomeTextModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int):
         super().__init__(title="Editar texto de boas-vindas")
         self.menu = menu
@@ -647,7 +658,7 @@ class WelcomeTextModal(discord.ui.Modal):
         )
 
 
-class WelcomeAssetsModal(discord.ui.Modal):
+class WelcomeAssetsModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int):
         super().__init__(title="Enviar imagens de boas-vindas")
         self.menu = menu
@@ -700,7 +711,7 @@ class WelcomeAssetsModal(discord.ui.Modal):
         )
 
 
-class RankingIntroTextModal(discord.ui.Modal):
+class RankingIntroTextModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int, prefix: str):
         super().__init__(title="Texto da embed de apresentação")
         self.menu = menu
@@ -744,7 +755,7 @@ class RankingIntroTextModal(discord.ui.Modal):
         )
 
 
-class RankingIntroImagesModal(discord.ui.Modal):
+class RankingIntroImagesModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int, prefix: str):
         super().__init__(title="Imagens da embed de apresentação")
         self.menu = menu
@@ -789,7 +800,7 @@ class RankingIntroImagesModal(discord.ui.Modal):
         )
 
 
-class RankingTopModal(discord.ui.Modal):
+class RankingTopModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int, prefix: str):
         super().__init__(title="Configurar embed do top 10")
         self.menu = menu
@@ -823,7 +834,7 @@ class RankingTopModal(discord.ui.Modal):
         )
 
 
-class RankingIntroConfigView(discord.ui.View):
+class RankingIntroConfigView(HotReloadAwareView):
     def __init__(self, menu: "Menu", guild_id: int, prefix: str):
         super().__init__(timeout=300)
         self.menu = menu
@@ -1124,7 +1135,7 @@ class QuoteStyleSelect(discord.ui.Select):
         )
 
 
-class QuoteColorsModal(discord.ui.Modal):
+class QuoteColorsModal(HotReloadAwareModal):
     def __init__(self, view: "QuoteStyleView"):
         super().__init__(title="Cores da imagem de Quotes")
         self.style_view = view
@@ -1272,7 +1283,7 @@ class QuoteStyleResetButton(discord.ui.Button):
         )
 
 
-class QuoteStyleView(discord.ui.View):
+class QuoteStyleView(HotReloadAwareView):
     def __init__(self, menu: "Menu", guild_id: int):
         super().__init__(timeout=300)
         self.menu = menu
@@ -1464,7 +1475,7 @@ class ClearFishVoicesButton(discord.ui.Button):
         )
 
 
-class FishVoiceConfigView(discord.ui.View):
+class FishVoiceConfigView(HotReloadAwareView):
     def __init__(
         self,
         menu: "Menu",
@@ -1756,11 +1767,19 @@ class DeveloperActionSelect(discord.ui.Select):
             min_values=1,
             max_values=1,
             options=[
+                discord.SelectOption(label="Hot-Reload das cogs", value="hot_reload"),
                 discord.SelectOption(label="Desligar bot", value="shutdown"),
                 discord.SelectOption(label="Dessincronizar comando global", value="unsync"),
                 discord.SelectOption(label="Resetar todas as configurações", value="reset"),
                 discord.SelectOption(label="Sincronizar comandos globais", value="sync"),
                 discord.SelectOption(label="Sair de um servidor", value="leave_server"),
+                *[
+                    discord.SelectOption(
+                        label=f"Status: {label}",
+                        value=action,
+                    )
+                    for action, (label, _) in DEVELOPER_PRESENCE_STATUSES.items()
+                ],
             ],
             row=0,
         )
@@ -1829,11 +1848,16 @@ class RunDeveloperActionButton(discord.ui.Button):
                 "Não há comandos globais para dessincronizar.", ephemeral=True
             )
         labels = {
+            "hot_reload": "recarregar as cogs sem reiniciar o bot",
             "shutdown": "desligar o bot",
             "unsync": f"dessincronizar globalmente `/{command_name}`",
             "reset": "apagar as configurações de todos os servidores",
             "sync": "sincronizar novamente todos os comandos globais",
             "leave_server": "sair de um servidor e apagar suas configurações",
+            **{
+                action: f"definir o status do bot como {label}"
+                for action, (label, _) in DEVELOPER_PRESENCE_STATUSES.items()
+            },
         }
         if view.action == "leave_server":
             if view.target_guild_id is None:
@@ -3174,6 +3198,14 @@ class Menu(commands.Cog):
         return True
 
     def restricted_embed(self, guild_id: int | None = None) -> discord.Embed:
+        status_name = next(
+            (
+                label
+                for label, status in DEVELOPER_PRESENCE_STATUSES.values()
+                if status == getattr(self.bot, "presence_status", discord.Status.idle)
+            ),
+            "Desconhecido",
+        )
         embed = discord.Embed(
             title="Área Restrita do Desenvolvedor",
             description=(
@@ -3187,11 +3219,23 @@ class Menu(commands.Cog):
             value=(
                 f"**Servidores:** {len(self.bot.guilds)}\n"
                 f"**Latência:** {round(self.bot.latency * 1000)} ms\n"
+                f"**CPU do host:** {getattr(self.bot, 'host_cpu_percent', 0.0):.1f}%\n"
+                f"**RAM do host:** "
+                f"{getattr(self.bot, 'host_memory_used_gb', 0.0):.1f}/"
+                f"{getattr(self.bot, 'host_memory_total_gb', 0.0):.1f} GB "
+                f"({getattr(self.bot, 'host_memory_percent', 0.0):.1f}%)\n"
+                f"**Status:** {status_name}\n"
                 f"**Servidor do painel:** `{guild_id}`"
                 if guild_id is not None
                 else (
                     f"**Servidores:** {len(self.bot.guilds)}\n"
-                    f"**Latência:** {round(self.bot.latency * 1000)} ms"
+                    f"**Latência:** {round(self.bot.latency * 1000)} ms\n"
+                    f"**CPU do host:** {getattr(self.bot, 'host_cpu_percent', 0.0):.1f}%\n"
+                    f"**RAM do host:** "
+                    f"{getattr(self.bot, 'host_memory_used_gb', 0.0):.1f}/"
+                    f"{getattr(self.bot, 'host_memory_total_gb', 0.0):.1f} GB "
+                    f"({getattr(self.bot, 'host_memory_percent', 0.0):.1f}%)\n"
+                    f"**Status:** {status_name}"
                 )
             ),
             inline=True,
@@ -3203,6 +3247,8 @@ class Menu(commands.Cog):
                 "• Dessincronizar um comando global\n"
                 "• Resetar as configurações de todos os servidores\n"
                 "• Sincronizar comandos globais\n"
+                "• Recarregar cogs sem reiniciar o bot\n"
+                "• Alterar o status online/ausente/DND/invisível\n"
                 "• Sair de um servidor e apagar somente os dados dele\n"
                 "• Associar um cargo pessoal a uma pessoa\n"
                 "Para essa ação, selecione um servidor; use a paginação para ver todos."
@@ -3230,6 +3276,12 @@ class Menu(commands.Cog):
             raise PermissionError("ACESSO NEGADO: ÁREA EXCLUSIVA DO DESENVOLVEDOR.")
         if action == "shutdown":
             return "Encerrando o bot."
+        if action == "hot_reload":
+            return await self.bot.hot_reload_cogs()
+        if action in DEVELOPER_PRESENCE_STATUSES:
+            label, status = DEVELOPER_PRESENCE_STATUSES[action]
+            await self.bot.set_presence_status(status)
+            return f"Status do bot alterado para **{label}**."
         if action == "leave_server":
             if target_guild_id is None:
                 raise ValueError("Informe o servidor do qual o bot deve sair.")

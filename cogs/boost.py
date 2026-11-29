@@ -12,14 +12,19 @@ from discord import app_commands
 from PIL import Image, UnidentifiedImageError
 from discord.ext import commands
 
-from .components_v2 import ComponentsV2View, components_v2
+from .components_v2 import (
+    ComponentsV2View,
+    HotReloadAwareModal,
+    HotReloadAwareView,
+    components_v2,
+)
 from .database import create_pool
 
 
 MANAGED_ROLE_PREFIXES = ("família de", "cargo de")
 
 
-class RoleEditModal(discord.ui.Modal):
+class RoleEditModal(HotReloadAwareModal):
     def __init__(
         self,
         cog,
@@ -291,7 +296,7 @@ class FamilyMemberSelect(discord.ui.UserSelect):
         )
 
 
-class FamilyRoleAttributeModal(discord.ui.Modal):
+class FamilyRoleAttributeModal(HotReloadAwareModal):
     def __init__(
         self,
         cog: "Boost",
@@ -418,7 +423,7 @@ class FamilyRoleAttributeModal(discord.ui.Modal):
         )
 
 
-class FamilyCallModal(discord.ui.Modal):
+class FamilyCallModal(HotReloadAwareModal):
     def __init__(
         self,
         cog: "Boost",
@@ -526,7 +531,7 @@ class FamilyCallModal(discord.ui.Modal):
         )
 
 
-class FamilyCallStatusModal(discord.ui.Modal):
+class FamilyCallStatusModal(HotReloadAwareModal):
     def __init__(
         self,
         cog: "Boost",
@@ -753,7 +758,7 @@ class FamilyCallUserSelect(discord.ui.UserSelect):
         )
 
 
-class FamilyCallUserSelectView(discord.ui.View):
+class FamilyCallUserSelectView(HotReloadAwareView):
     def __init__(
         self,
         cog: "Boost",
@@ -2035,7 +2040,7 @@ class Boost(commands.Cog):
                     )
                 return await self.start_icon_edit(interaction, role, family=True)
             if action in {"add", "remove"}:
-                select_view = discord.ui.View(timeout=180)
+                select_view = HotReloadAwareView(timeout=180)
                 select_view.add_item(
                     FamilyMemberSelect(
                         self,

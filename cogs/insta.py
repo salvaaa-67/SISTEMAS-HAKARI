@@ -7,7 +7,12 @@ import asyncpg
 import discord
 from discord.ext import commands
 
-from .components_v2 import ComponentsV2View, components_v2
+from .components_v2 import (
+    ComponentsV2View,
+    HotReloadAwareModal,
+    components_v2,
+    hot_reload_interaction_check,
+)
 from .database import create_pool
 
 
@@ -16,7 +21,7 @@ ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 COMMENTS_PER_PAGE = 100
 
 
-class CommentModal(discord.ui.Modal):
+class CommentModal(HotReloadAwareModal):
     def __init__(self, cog: "Insta", post_id: int):
         super().__init__(title="Comentar publicação")
         self.cog = cog
@@ -280,6 +285,8 @@ class CommentsView(ComponentsV2View):
         return embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await hot_reload_interaction_check(interaction):
+            return False
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
                 "Esta lista de comentários pertence a outra pessoa.", ephemeral=True

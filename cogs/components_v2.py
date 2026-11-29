@@ -4,12 +4,42 @@ from collections.abc import Iterable
 
 import discord
 
+HOT_RELOAD_MESSAGE = (
+    "Estou recarregando meus cogs via Hot-Reload. "
+    "Espere de 3 a 5 minutos para rodar este comando novamente."
+)
+
+
+async def hot_reload_interaction_check(
+    interaction: discord.Interaction,
+) -> bool:
+    if getattr(interaction.client, "hot_reload_in_progress", False):
+        await interaction.response.send_message(
+            HOT_RELOAD_MESSAGE,
+            ephemeral=True,
+        )
+        return False
+    return True
+
+
+class HotReloadAwareView(discord.ui.View):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await hot_reload_interaction_check(interaction)
+
+
+class HotReloadAwareModal(discord.ui.Modal):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await hot_reload_interaction_check(interaction)
+
 
 class ComponentsV2View(discord.ui.LayoutView):
     def __init__(self, *, timeout: float | None = 180):
         super().__init__(timeout=timeout)
         self._message_components: list[discord.ui.Item] = []
         self._control_rows: dict[int, discord.ui.ActionRow] = {}
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await hot_reload_interaction_check(interaction)
 
     def add_item(self, item: discord.ui.Item) -> ComponentsV2View:
         if isinstance(

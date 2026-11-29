@@ -9,6 +9,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from .components_v2 import (
+    HotReloadAwareModal,
+    HotReloadAwareView,
+    hot_reload_interaction_check,
+)
 from .database import Pool, create_pool
 
 
@@ -149,7 +154,7 @@ def _ticket_slug(value: str) -> str:
     return slug[:90] or "atendimento"
 
 
-class TicketOpenModal(discord.ui.Modal):
+class TicketOpenModal(HotReloadAwareModal):
     def __init__(
         self,
         cog: "Ticket",
@@ -266,7 +271,7 @@ class TicketTypeSelect(discord.ui.Select):
         )
 
 
-class TicketPanelView(discord.ui.View):
+class TicketPanelView(HotReloadAwareView):
     def __init__(self, cog: "Ticket", config: dict):
         super().__init__(timeout=None)
         self.add_item(TicketTypeSelect(cog, config))
@@ -370,14 +375,14 @@ class CallSupportButton(discord.ui.Button):
         )
 
 
-class TicketManagerView(discord.ui.View):
+class TicketManagerView(HotReloadAwareView):
     def __init__(self, cog: "Ticket"):
         super().__init__(timeout=None)
         self.add_item(TicketActionsSelect(cog))
         self.add_item(CallSupportButton(cog))
 
 
-class InactivityWarningView(discord.ui.View):
+class InactivityWarningView(HotReloadAwareView):
     def __init__(self, cog: "Ticket"):
         super().__init__(timeout=None)
         self.cog = cog
@@ -421,6 +426,8 @@ class InactivityWarningView(discord.ui.View):
         await interaction.message.delete()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await hot_reload_interaction_check(interaction):
+            return False
         if interaction.guild is None:
             return False
         if not self.cog.can_manage_ticket(interaction.user, interaction.guild.id):

@@ -9,7 +9,13 @@ from discord.ext import commands
 from discord import app_commands
 from discord.ext import tasks
 
-from .components_v2 import components_v2
+from .components_v2 import (
+    HotReloadAwareModal,
+    HotReloadAwareView,
+    components_v2,
+    hot_reload_interaction_check,
+    hot_reload_interaction_check,
+)
 from .database import Pool, create_pool
 
 from .menu import DEVELOPER_ID, WARN_PUNISHMENT_CHOICES
@@ -17,7 +23,7 @@ from .menu import DEVELOPER_ID, WARN_PUNISHMENT_CHOICES
 log = logging.getLogger(__name__)
 
 
-class AssetCreationModal(discord.ui.Modal):
+class AssetCreationModal(HotReloadAwareModal):
     def __init__(
         self,
         guild: discord.Guild,
@@ -108,13 +114,15 @@ class AssetCreationModal(discord.ui.Modal):
             )
 
 
-class NukeChannelView(discord.ui.View):
+class NukeChannelView(HotReloadAwareView):
     def __init__(self, channel: discord.TextChannel, requester_id: int) -> None:
         super().__init__(timeout=60)
         self.channel = channel
         self.requester_id = requester_id
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await hot_reload_interaction_check(interaction):
+            return False
         if interaction.user.id != self.requester_id:
             await interaction.response.send_message(
                 "Somente quem iniciou a confirmação pode usar estes botões.",
@@ -165,12 +173,14 @@ class NukeChannelView(discord.ui.View):
         self.stop()
 
 
-class BoostAssignmentView(discord.ui.View):
+class BoostAssignmentView(HotReloadAwareView):
     def __init__(self, admin: "Admin"):
         super().__init__(timeout=180)
         self.admin = admin
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await hot_reload_interaction_check(interaction):
+            return False
         if interaction.user.id != DEVELOPER_ID:
             await interaction.response.send_message(
                 "Somente o desenvolvedor pode usar este painel.", ephemeral=True

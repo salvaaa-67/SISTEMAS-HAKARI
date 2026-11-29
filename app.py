@@ -6,10 +6,12 @@ import traceback
 from pathlib import Path
 
 import discord
+import psutil
 from discord import app_commands
 from discord.ext import commands, tasks
 
 from keep_alive import keep_alive
+from cogs.components_v2 import HOT_RELOAD_MESSAGE
 from cogs.database import close_pool
 
 
@@ -60,6 +62,17 @@ intents = discord.Intents.all()
 # CLASSE PRINCIPAL DO BOT
 # ============================================================
 
+class HotReloadCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if getattr(self.client, "hot_reload_in_progress", False):
+            await interaction.response.send_message(
+                HOT_RELOAD_MESSAGE,
+                ephemeral=True,
+            )
+            return False
+        return True
+
+
 class HakariBot(commands.Bot):
     def __init__(self) -> None:
         super().__init__(
@@ -68,9 +81,26 @@ class HakariBot(commands.Bot):
             application_id=APPLICATION_ID,
             help_command=None,
             case_insensitive=True,
+            tree_cls=HotReloadCommandTree,
         )
         self.guild_command_sync_attempted = False
         self.guild_command_sync_semaphore = asyncio.Semaphore(5)
+        self.hot_reload_lock = asyncio.Lock()
+        self.hot_reload_in_progress = False
+        self.presence_status = discord.Status.idle
+        self.host_cpu_percent = 0.0
+        host_memory = psutil.virtual_memory()
+        self.host_memory_percent = host_memory.percent
+        self.host_memory_used_gb = host_memory.used / (1024 ** 3)
+        self.host_memory_total_gb = host_memory.total / (1024 ** 3)
+
+    async def process_commands(self, message: discord.Message) -> None:
+        if self.hot_reload_in_progress:
+            context = await self.get_context(message)
+            if context.valid:
+                await context.send(HOT_RELOAD_MESSAGE)
+            return
+        await super().process_commands(message)
 
     async def close(self) -> None:
         try:
@@ -196,6 +226,112 @@ class HakariBot(commands.Bot):
             flush=True,
         )
         print("-" * 60, flush=True)
+
+    async def hot_reload_cogs(self) -> str:
+        async with self.hot_reload_lock:
+            if self.hot_reload_in_progress:
+                raise RuntimeError("Já existe um Hot-Reload em andamento.")
+
+            self.hot_reload_in_progress = True
+            reloaded: list[str] = []
+            loaded: list[str] = []
+            unloaded: list[str] = []
+            errors: list[str] = []
+
+            try:
+                current_extensions = {
+                    name for name in self.extensions if name.startswith("cogs.")
+                }
+                cog_files = {
+                    f"cogs.{file.stem}"
+                    for file in COGS_DIR.iterdir()
+                    if file.is_file()
+                    and file.suffix == ".py"
+                    and not file.name.startswith("__")
+                    and file.stem != "components_v2"
+                }
+
+                for extension_name in sorted(current_extensions - cog_files):
+                    try:
+                        await self.unload_extension(extension_name)
+                        unloaded.append(extension_name)
+                    except Exception as error:
+                        errors.append(
+                            f"descarregar {extension_name}: "
+                            f"{type(error).__name__}: {error}"
+                        )
+
+                for extension_name in sorted(current_extensions & cog_files):
+                    try:
+                        await self.reload_extension(extension_name)
+                        reloaded.append(extension_name)
+                    except Exception as error:
+                        errors.append(
+                            f"recarregar {extension_name}: "
+                            f"{type(error).__name__}: {error}"
+                        )
+
+                for extension_name in sorted(cog_files - current_extensions):
+                    try:
+                        await self.load_extension(extension_name)
+                        loaded.append(extension_name)
+                    except Exception as error:
+                        errors.append(
+                            f"carregar {extension_name}: "
+                            f"{type(error).__name__}: {error}"
+                        )
+
+                try:
+                    global_count, synced_guilds, total_guilds = (
+                        await self.sync_all_slash_commands()
+                    )
+                except Exception as error:
+                    errors.append(
+                        f"sincronizar comandos: {type(error).__name__}: {error}"
+                    )
+                else:
+                    sync_summary = (
+                        f"{global_count} comandos globais e "
+                        f"{synced_guilds}/{total_guilds} servidores sincronizados"
+                    )
+
+                if errors:
+                    raise RuntimeError(
+                        "Hot-Reload parcialmente concluído. "
+                        + "; ".join(errors)
+                    )
+
+                return (
+                    "Hot-Reload concluído: "
+                    f"{len(reloaded)} cogs atualizadas, "
+                    f"{len(loaded)} carregadas e {len(unloaded)} descarregadas. "
+                    f"{sync_summary}."
+                )
+            finally:
+                self.hot_reload_in_progress = False
+
+    async def set_presence_status(self, status: discord.Status) -> None:
+        self.presence_status = status
+        await self.change_presence(
+            status=status,
+            activity=self.status_activity(),
+        )
+
+    def status_activity(self) -> discord.CustomActivity:
+        cog_files = (
+            file
+            for file in COGS_DIR.iterdir()
+            if file.is_file()
+            and file.suffix == ".py"
+            and not file.name.startswith("__")
+            and file.stem != "components_v2"
+        )
+        status_messages = [
+            f"Latência: {round(self.latency * 1000)}ms",
+            f"{sum(1 for _ in cog_files)} sistemas ativos agora",
+            f"Feito em Python por {OWNER_HAKARI}",
+        ]
+        return discord.CustomActivity(name=random.choice(status_messages))
 
     async def sync_slash_commands(self) -> None:
         try:
@@ -327,22 +463,15 @@ async def on_app_command_error(
 @tasks.loop(seconds=10)
 async def trocar_status() -> None:
     try:
-        # Bot conta quantos arquivos tem na pasta cogs
-        total_cogs = len([f for f in os.listdir("cogs") if f.endswith(".py")])
-
-        # A lista fica aqui dentro para calcular a latência atual a cada 35s
-        status_atualizados = [
-            f"Latência: {round(bot.latency * 1000)}ms",
-            f"{total_cogs} sistemas ativos agora",
-            f"Feito em Python por {OWNER_HAKARI}"
-            
-        ]
+        bot.host_cpu_percent = psutil.cpu_percent(interval=None)
+        host_memory = psutil.virtual_memory()
+        bot.host_memory_percent = host_memory.percent
+        bot.host_memory_used_gb = host_memory.used / (1024 ** 3)
+        bot.host_memory_total_gb = host_memory.total / (1024 ** 3)
 
         await bot.change_presence(
-            status=discord.Status.idle,
-            activity=discord.CustomActivity(
-                name=random.choice(status_atualizados)
-            ),
+            status=bot.presence_status,
+            activity=bot.status_activity(),
         )
 
     except discord.HTTPException as error:

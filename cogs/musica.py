@@ -17,7 +17,7 @@ import yt_dlp
 from discord import app_commands
 from discord.ext import commands
 
-from .components_v2 import components_v2
+from .components_v2 import HotReloadAwareView, components_v2
 
 
 YTDL_OPTIONS = {
@@ -441,7 +441,7 @@ class MusicLoopModal(discord.ui.Modal, title="Tocar uma música em Loop"):
         )
 
 
-class EndOfQueueView(discord.ui.View):
+class EndOfQueueView(HotReloadAwareView):
     def __init__(self, cog: "Music", guild: discord.Guild, text_channel_id: int):
         super().__init__(timeout=None)
         self.cog = cog

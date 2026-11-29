@@ -8,6 +8,8 @@ import discord
 from discord.ext import commands
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
+from .components_v2 import HotReloadAwareView
+
 
 IMAGE_SIZE = (1200, 800)
 DEFAULT_QUOTE_STYLE = {
@@ -276,7 +278,7 @@ def build_quote_image(
     return output.getvalue()
 
 
-class QuoteMessageView(discord.ui.View):
+class QuoteMessageView(HotReloadAwareView):
     def __init__(self):
         super().__init__(timeout=None)
 

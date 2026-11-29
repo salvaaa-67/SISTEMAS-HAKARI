@@ -4,7 +4,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .components_v2 import ComponentsV2View, components_v2
+from .components_v2 import (
+    ComponentsV2View,
+    components_v2,
+    hot_reload_interaction_check,
+)
 from .database import Pool, create_pool
 
 log = logging.getLogger(__name__)
@@ -51,6 +55,8 @@ class MarriageProposalView(ComponentsV2View):
         )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await hot_reload_interaction_check(interaction):
+            return False
         if interaction.user.id != self.recipient.id:
             await interaction.response.send_message(
                 "Este pedido só pode ser respondido pela pessoa convidada.",
