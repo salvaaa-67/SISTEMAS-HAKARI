@@ -3207,7 +3207,7 @@ class Menu(commands.Cog):
             "Desconhecido",
         )
         embed = discord.Embed(
-            title="Área Restrita do Desenvolvedor",
+            title=f"Boas vindas ao seu painel exclusivo, <@{DEVELOPER_ID}>.",
             description=(
                 "Painel de operações globais e por servidor. Escolha uma ação e "
                 "revise a confirmação antes de executá-la."
@@ -3250,8 +3250,7 @@ class Menu(commands.Cog):
                 "• Recarregar cogs sem reiniciar o bot\n"
                 "• Alterar o status online/ausente/DND/invisível\n"
                 "• Sair de um servidor e apagar somente os dados dele\n"
-                "• Associar um cargo pessoal a uma pessoa\n"
-                "Para essa ação, selecione um servidor; use a paginação para ver todos."
+                "• Associar um cargo pessoal a uma pessoa"
             ),
             inline=True,
         )
@@ -3261,7 +3260,7 @@ class Menu(commands.Cog):
             inline=False,
         )
         embed.set_footer(
-            text="Apenas o desenvolvedor pode usar este painel · ações destrutivas exigem confirmação"
+            text="Apenas você pode usar este painel · ações destrutivas exigem confirmação"
         )
         return embed
 
@@ -3273,7 +3272,7 @@ class Menu(commands.Cog):
         target_guild_id: int | None = None,
     ) -> str:
         if actor_id != DEVELOPER_ID:
-            raise PermissionError("ACESSO NEGADO: ÁREA EXCLUSIVA DO DESENVOLVEDOR.")
+            raise PermissionError("**ACESSO NEGADO: ÁREA EXCLUSIVA DO DESENVOLVEDOR.**")
         if action == "shutdown":
             return "Encerrando o bot."
         if action == "hot_reload":
