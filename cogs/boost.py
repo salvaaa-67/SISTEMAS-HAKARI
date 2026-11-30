@@ -1812,12 +1812,14 @@ class Boost(commands.Cog):
             True,
             reason="Permitindo o acesso do cargo da família à call",
         )
-        await self.set_connect_permission(
-            channel,
-            guild.get_member(owner_id) or discord.Object(id=owner_id),
-            True,
-            reason="Permitindo o acesso do dono à call da família",
-        )
+        owner = guild.get_member(owner_id)
+        if owner is not None:
+            await self.set_connect_permission(
+                channel,
+                owner,
+                True,
+                reason="Permitindo o acesso do dono à call da família",
+            )
 
         current_ids = set(settings.get("allowed_user_ids", []))
         current_ids.update(settings.get("blocked_user_ids", []))
@@ -1831,7 +1833,9 @@ class Boost(commands.Cog):
         blocked_ids.discard(owner_id)
         allowed_ids.add(owner_id)
         for user_id in current_ids | previous_ids:
-            target = discord.Object(id=int(user_id))
+            target = guild.get_member(int(user_id))
+            if target is None:
+                continue
             if user_id in blocked_ids:
                 connect = False
             elif user_id in allowed_ids:
@@ -1848,7 +1852,7 @@ class Boost(commands.Cog):
     async def set_connect_permission(
         self,
         channel: discord.VoiceChannel,
-        target: discord.Role | discord.Member | discord.Object,
+        target: discord.Role | discord.Member,
         value: bool | None,
         *,
         reason: str,
@@ -1866,7 +1870,7 @@ class Boost(commands.Cog):
         if overwrite.is_empty():
             if existing_target is not None:
                 await channel.set_permissions(
-                    existing_target, overwrite=None, reason=reason
+                    target, overwrite=None, reason=reason
                 )
             return
         await channel.set_permissions(target, overwrite=overwrite, reason=reason)
