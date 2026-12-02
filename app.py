@@ -88,6 +88,13 @@ class HakariBot(commands.Bot):
         self.hot_reload_lock = asyncio.Lock()
         self.hot_reload_in_progress = False
         self.presence_status = discord.Status.idle
+        self.process = psutil.Process(os.getpid())
+        self.process.cpu_percent(interval=None)
+        self.process_cpu_percent = 0.0
+        self.process_memory_used_mb = (
+            self.process.memory_info().rss / (1024 ** 2)
+        )
+        self.process_memory_percent = self.process.memory_percent()
         self.host_cpu_percent = 0.0
         host_memory = psutil.virtual_memory()
         self.host_memory_percent = host_memory.percent
@@ -463,6 +470,11 @@ async def on_app_command_error(
 @tasks.loop(seconds=10)
 async def trocar_status() -> None:
     try:
+        bot.process_cpu_percent = bot.process.cpu_percent(interval=None)
+        process_memory = bot.process.memory_info()
+        bot.process_memory_used_mb = process_memory.rss / (1024 ** 2)
+        bot.process_memory_percent = bot.process.memory_percent()
+
         bot.host_cpu_percent = psutil.cpu_percent(interval=None)
         host_memory = psutil.virtual_memory()
         bot.host_memory_percent = host_memory.percent

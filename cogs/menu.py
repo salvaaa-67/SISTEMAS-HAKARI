@@ -1,8 +1,10 @@
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
+import subprocess
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -33,6 +35,7 @@ from .ticket import ticket_config_defaults, validate_ticket_config
 
 DEVELOPER_ID = 1527458278106202245
 RENDER_DEPLOY_HOOK_URL = os.getenv("RENDER_DEPLOY_HOOK_URL", "").strip()
+DEFAULT_GITHUB_REPO_SLUG = "tomatt4/SISTEMAS-HAKARI"
 RANKING_INTRO_DESCRIPTION_MAX_LENGTH = 1500
 MAX_AI_AUDIO_VOICES = 25
 DEVELOPER_PRESENCE_STATUSES = {
@@ -1706,6 +1709,8 @@ class BackButton(discord.ui.Button):
         self.menu = menu
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        if isinstance(self.view, DeveloperToolsView):
+            self.view.stop_monitoring()
         view = MenuView(self.menu, interaction.guild_id, interaction.user.id)
         await interaction.response.edit_message(
             embeds=[], view=view.message_view(interaction.guild)
@@ -1722,14 +1727,16 @@ class RestrictedAreaButton(discord.ui.Button):
             return await interaction.response.send_message(
                 "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
             )
+        view = DeveloperToolsView(self.menu, interaction.guild_id)
         await interaction.response.edit_message(
             embeds=[],
             view=components_v2(
-                self.menu.restricted_embed(interaction.guild_id),
-                view=DeveloperToolsView(self.menu, interaction.guild_id),
+                view.embed(),
+                view=view,
                 hero_url=self.menu.banner_url(),
             ),
         )
+        view.start_monitoring(interaction.message)
 
 
 class AdministratorMenuButton(discord.ui.Button):
@@ -1779,33 +1786,43 @@ class DeveloperPersonalRoleButton(discord.ui.Button):
         )
 
 
-class DeveloperActionSelect(discord.ui.Select):
-    def __init__(self):
+DEVELOPER_ACTION_BUTTONS = (
+    ("deploy_latest", "Atualizar código e reiniciar", 1, discord.ButtonStyle.primary),
+    ("hot_reload", "Recarregar cogs", 1, discord.ButtonStyle.secondary),
+    ("sync", "Sincronizar comandos", 1, discord.ButtonStyle.secondary),
+    ("unsync", "Remover comando global", 1, discord.ButtonStyle.secondary),
+    ("shutdown", "Desligar bot", 1, discord.ButtonStyle.danger),
+    ("reset", "Resetar configurações", 2, discord.ButtonStyle.danger),
+    ("leave_server", "Sair de um servidor", 2, discord.ButtonStyle.danger),
+    ("status_online", "Status: online", 2, discord.ButtonStyle.secondary),
+    ("status_idle", "Status: ausente", 2, discord.ButtonStyle.secondary),
+    ("status_dnd", "Status: não perturbe", 2, discord.ButtonStyle.secondary),
+    ("status_invisible", "Status: invisível", 3, discord.ButtonStyle.secondary),
+)
+
+
+class DeveloperSectionSelect(discord.ui.Select):
+    def __init__(self, selected: str):
         super().__init__(
-            placeholder="1. Escolha uma ação restrita",
+            placeholder="Escolha uma seção do menu de desenvolvedor",
             min_values=1,
             max_values=1,
             options=[
                 discord.SelectOption(
-                    label="Recarregar cogs carregadas (sem buscar commit)",
-                    value="hot_reload",
+                    label="Monitoramento do bot",
+                    value="monitoring",
+                    default=selected == "monitoring",
                 ),
                 discord.SelectOption(
-                    label="Publicar o commit mais recente no Render",
-                    value="deploy_latest",
+                    label="Cogs e comandos",
+                    value="cogs",
+                    default=selected == "cogs",
                 ),
-                discord.SelectOption(label="Desligar bot", value="shutdown"),
-                discord.SelectOption(label="Dessincronizar comando global", value="unsync"),
-                discord.SelectOption(label="Resetar todas as configurações", value="reset"),
-                discord.SelectOption(label="Sincronizar comandos globais", value="sync"),
-                discord.SelectOption(label="Sair de um servidor", value="leave_server"),
-                *[
-                    discord.SelectOption(
-                        label=f"Status: {label}",
-                        value=action,
-                    )
-                    for action, (label, _) in DEVELOPER_PRESENCE_STATUSES.items()
-                ],
+                discord.SelectOption(
+                    label="Ações",
+                    value="actions",
+                    default=selected == "actions",
+                ),
             ],
             row=0,
         )
@@ -1813,239 +1830,325 @@ class DeveloperActionSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
+                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
             )
         view: DeveloperToolsView = self.view
-        view.action = self.values[0]
-        await interaction.response.defer()
-
-
-class DeveloperCommandSelect(discord.ui.Select):
-    def __init__(self, menu: "Menu"):
-        commands_list = menu.bot.tree.get_commands()[:25]
-        options = [
-            discord.SelectOption(
-                label=command.name[:100],
-                value=command.name,
-                description=(command.description or "Sem descrição")[:100],
+        async with view.update_lock:
+            view.section = self.values[0]
+            view.rebuild()
+            await interaction.response.edit_message(
+                embeds=[],
+                view=components_v2(
+                    view.embed(),
+                    view=view,
+                    hero_url=view.menu.banner_url(),
+                ),
             )
-            for command in commands_list
-        ]
+
+
+class DeveloperActionButton(discord.ui.Button):
+    def __init__(
+        self,
+        action: str,
+        label: str,
+        row: int,
+        style: discord.ButtonStyle,
+    ):
+        super().__init__(label=label, style=style, row=row)
+        self.action = action
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != DEVELOPER_ID:
+            return await interaction.response.send_message(
+                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+            )
+        view: DeveloperToolsView = self.view
+        if self.action == "leave_server":
+            return await interaction.response.send_modal(
+                DeveloperLeaveServerModal(view.menu, view.guild_id)
+            )
+        if self.action == "unsync":
+            return await interaction.response.send_modal(
+                DeveloperUnsyncModal(view.menu, view.guild_id)
+            )
+
+        await interaction.response.edit_message(
+            embeds=[],
+            view=components_v2(
+                developer_action_confirmation_embed(
+                    self.action,
+                ),
+                view=ConfirmDeveloperActionView(
+                    view.menu,
+                    view.guild_id,
+                    self.action,
+                    "",
+                ),
+                hero_url=view.menu.banner_url(),
+            ),
+        )
+
+
+class DeveloperLeaveServerModal(HotReloadAwareModal):
+    def __init__(self, menu: "Menu", guild_id: int):
+        super().__init__(title="Sair de um servidor")
+        self.menu = menu
+        self.guild_id = guild_id
+        self.server_input = discord.ui.TextInput(
+            label="Nome exato ou ID do servidor",
+            placeholder="Servidor da comunidade ou 123456789012345678",
+            max_length=100,
+            required=True,
+        )
+        self.add_item(self.server_input)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != DEVELOPER_ID:
+            await interaction.response.send_message(
+                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+            )
+            return False
+        return True
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        value = self.server_input.value.strip()
+        if value.isdecimal():
+            guild = self.menu.bot.get_guild(int(value))
+            matches = [guild] if guild is not None else []
+        else:
+            matches = [
+                guild
+                for guild in self.menu.bot.guilds
+                if guild.name.casefold() == value.casefold()
+            ]
+        if not matches:
+            return await interaction.response.send_message(
+                "Não encontrei um servidor conectado com esse nome ou ID.",
+                ephemeral=True,
+            )
+        if len(matches) > 1:
+            return await interaction.response.send_message(
+                "Há mais de um servidor com esse nome. Envie o ID para identificar "
+                "o servidor correto.",
+                ephemeral=True,
+            )
+        guild = matches[0]
+        await interaction.response.send_message(
+            view=components_v2(
+                developer_leave_confirmation_embed(guild),
+                view=ConfirmDeveloperActionView(
+                    self.menu,
+                    self.guild_id,
+                    "leave_server",
+                    "",
+                    guild.id,
+                ),
+                hero_url=self.menu.banner_url(),
+            ),
+            ephemeral=True,
+        )
+
+
+class DeveloperUnsyncModal(HotReloadAwareModal):
+    def __init__(self, menu: "Menu", guild_id: int):
+        super().__init__(title="Remover comando global")
+        self.menu = menu
+        self.guild_id = guild_id
+        self.command_input = discord.ui.TextInput(
+            label="Nome do comando (sem /)",
+            placeholder="menu_sync",
+            max_length=100,
+            required=True,
+        )
+        self.add_item(self.command_input)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != DEVELOPER_ID:
+            await interaction.response.send_message(
+                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+            )
+            return False
+        return True
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        command_name = self.command_input.value.strip().removeprefix("/")
+        if not command_name or self.menu.bot.tree.get_command(command_name) is None:
+            return await interaction.response.send_message(
+                "Esse comando não está registrado. Informe o nome de um comando "
+                "global carregado, sem a barra inicial.",
+                ephemeral=True,
+            )
+        await interaction.response.send_message(
+            view=components_v2(
+                developer_action_confirmation_embed(
+                    "unsync",
+                    command_name=command_name,
+                ),
+                view=ConfirmDeveloperActionView(
+                    self.menu,
+                    self.guild_id,
+                    "unsync",
+                    command_name,
+                ),
+                hero_url=self.menu.banner_url(),
+            ),
+            ephemeral=True,
+        )
+
+
+def developer_action_confirmation_embed(
+    action: str,
+    *,
+    command_name: str = "",
+) -> discord.Embed:
+    labels = {
+        "hot_reload": "recarregar as cogs carregadas sem buscar commits",
+        "deploy_latest": "atualizar pelo commit mais recente e reiniciar no Render",
+        "shutdown": "desligar o bot",
+        "unsync": f"remover globalmente o comando `/{command_name}`",
+        "reset": "apagar as configurações de todos os servidores",
+        "sync": "sincronizar novamente todos os comandos globais",
+        **{
+            action: f"alterar o status do bot para {label}"
+            for action, (label, _) in DEVELOPER_PRESENCE_STATUSES.items()
+        },
+    }
+    return discord.Embed(
+        title="Confirmar ação do desenvolvedor",
+        description=(
+            f"Você está prestes a **{labels[action]}**.\n\n"
+            "Confirme somente se tiver certeza."
+        ),
+        color=discord.Color.red(),
+    )
+
+
+def developer_leave_confirmation_embed(guild: discord.Guild) -> discord.Embed:
+    return discord.Embed(
+        title="Confirmar saída do servidor",
+        description=(
+            f"O bot sairá de **{guild.name}** (`{guild.id}`) e as configurações "
+            "do `/menu`, permissões de acesso e imagens de boas-vindas desse "
+            "servidor serão apagadas.\n\nEsta ação não pode ser desfeita."
+        ),
+        color=discord.Color.red(),
+    )
+
+
+class DeveloperRefreshButton(discord.ui.Button):
+    def __init__(self):
         super().__init__(
-            placeholder="Comando global (usado ao dessincronizar)",
-            min_values=1,
-            max_values=1,
-            options=options or [
-                discord.SelectOption(label="Nenhum comando global", value="_none")
-            ],
-            disabled=not options,
+            label="Atualizar agora",
+            style=discord.ButtonStyle.secondary,
             row=1,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
-            )
-        await interaction.response.defer()
-
-
-class RunDeveloperActionButton(discord.ui.Button):
-    def __init__(self):
-        super().__init__(label="Continuar", style=discord.ButtonStyle.primary, row=3)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        if interaction.user.id != DEVELOPER_ID:
-            return await interaction.response.send_message(
-                "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
+                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
             )
         view: DeveloperToolsView = self.view
-        if view.action is None:
-            return await interaction.response.send_message(
-                "Escolha uma ação primeiro.", ephemeral=True
-            )
-        command_name = (
-            view.command_select.values[0]
-            if view.command_select.values
-            else ""
-        )
-        if view.action == "unsync" and command_name == "_none":
-            return await interaction.response.send_message(
-                "Não há comandos globais para dessincronizar.", ephemeral=True
-            )
-        labels = {
-            "hot_reload": "recarregar as cogs sem reiniciar o bot",
-            "deploy_latest": "publicar o commit mais recente do GitHub no Render",
-            "shutdown": "desligar o bot",
-            "unsync": f"dessincronizar globalmente `/{command_name}`",
-            "reset": "apagar as configurações de todos os servidores",
-            "sync": "sincronizar novamente todos os comandos globais",
-            "leave_server": "sair de um servidor e apagar suas configurações",
-            **{
-                action: f"definir o status do bot como {label}"
-                for action, (label, _) in DEVELOPER_PRESENCE_STATUSES.items()
-            },
-        }
-        if view.action == "leave_server":
-            if view.target_guild_id is None:
-                return await interaction.response.send_message(
-                    "Selecione o servidor no menu de servidores antes de continuar.",
-                    ephemeral=True,
+        await interaction.response.defer()
+        if view.section == "monitoring":
+            await view.menu.load_runtime_commit_title(retry=True)
+        async with view.update_lock:
+            if interaction.message is not None:
+                await interaction.message.edit(
+                    view=components_v2(
+                        view.embed(),
+                        view=view,
+                        hero_url=view.menu.banner_url(),
+                    )
                 )
-            target_guild = view.menu.bot.get_guild(view.target_guild_id)
-            if target_guild is None:
-                return await interaction.response.send_message(
-                    "O servidor selecionado não está mais conectado ao bot. "
-                    "Reabra a Área Restrita e tente novamente.",
-                    ephemeral=True,
-                )
-            description = (
-                f"O bot sairá de **{target_guild.name}** (`{target_guild.id}`) "
-                "e todas as configurações do `/menu`, permissões de acesso e "
-                "imagens de boas-vindas desse servidor serão apagadas.\n\n"
-                "Esta ação não pode ser desfeita."
-            )
-        else:
-            description = (
-                f"Você está prestes a **{labels[view.action]}**.\n\n"
-                "Esta ação pode afetar o funcionamento do bot. "
-                "Confirme somente se tiver certeza."
-            )
-        await interaction.response.edit_message(
-            embeds=[],
-            view=components_v2(
-                discord.Embed(
-                    title="Confirmação · ação restrita",
-                    description=description,
-                    color=discord.Color.red(),
-                ),
-                view=ConfirmDeveloperActionView(
-                    view.menu,
-                    view.guild_id,
-                    view.action,
-                    command_name,
-                    view.target_guild_id,
-                ),
-                hero_url=view.menu.banner_url(),
-            ),
-        )
 
 
 class DeveloperToolsView(ComponentsV2View):
-    def __init__(self, menu: "Menu", guild_id: int):
+    def __init__(
+        self,
+        menu: "Menu",
+        guild_id: int,
+        section: str = "monitoring",
+    ):
         super().__init__(timeout=300)
         self.menu = menu
         self.guild_id = guild_id
-        self.action = None
-        self.guild_page = 0
-        self.target_guild_id: int | None = None
-        self.action_select = DeveloperActionSelect()
-        self.command_select = DeveloperCommandSelect(menu)
-        self.guild_select = DeveloperGuildSelect(menu, self)
-        self.previous_page_button = DeveloperGuildPageButton(-1)
-        self.next_page_button = DeveloperGuildPageButton(1)
-        self.add_item(self.action_select)
-        self.add_item(self.command_select)
-        self.add_item(self.guild_select)
-        self.add_item(self.previous_page_button)
-        self.add_item(self.next_page_button)
-        self.add_item(RunDeveloperActionButton())
-        self.add_item(DeveloperPersonalRoleButton(menu))
-        self.add_item(BackButton(menu))
-        self.refresh_guild_page_buttons()
+        self.section = section
+        self.message: discord.Message | None = None
+        self.monitor_task: asyncio.Task | None = None
+        self.update_lock = asyncio.Lock()
+        self.rebuild()
 
-    def refresh_guild_page_buttons(self) -> None:
-        page_count = self.guild_select.page_count
-        self.previous_page_button.disabled = self.guild_page == 0
-        self.next_page_button.disabled = self.guild_page >= page_count - 1
+    def rebuild(self) -> None:
+        self.clear_items()
+        self.add_item(DeveloperSectionSelect(self.section))
+        if self.section == "actions":
+            for action, label, row, style in DEVELOPER_ACTION_BUTTONS:
+                self.add_item(DeveloperActionButton(action, label, row, style))
+            self.add_item(DeveloperPersonalRoleButton(self.menu))
+        else:
+            self.add_item(DeveloperRefreshButton())
+        self.add_item(BackButton(self.menu))
 
+    def embed(self) -> discord.Embed:
+        if self.section == "cogs":
+            return self.menu.developer_components_embed()
+        if self.section == "actions":
+            return self.menu.developer_actions_embed()
+        return self.menu.developer_monitoring_embed()
 
-class DeveloperGuildSelect(discord.ui.Select):
-    def __init__(self, menu: "Menu", view: "DeveloperToolsView"):
-        self.menu = menu
-        self.developer_view = view
-        self.guilds = sorted(
-            menu.bot.guilds, key=lambda guild: (guild.name.casefold(), guild.id)
-        )
-        self.page_count = max(1, (len(self.guilds) + 24) // 25)
-        super().__init__(
-            placeholder=(
-                f"Servidor para sair · página 1 de {self.page_count}"
-                if self.guilds
-                else "Nenhum servidor conectado"
-            ),
-            min_values=1,
-            max_values=1,
-            options=self.options_for_page(0),
-            disabled=not self.guilds,
-            row=2,
-        )
-
-    def options_for_page(self, page: int) -> list[discord.SelectOption]:
-        if not self.guilds:
-            return [
-                discord.SelectOption(
-                    label="Nenhum servidor conectado", value="_none"
-                )
-            ]
-        start = page * 25
-        return [
-            discord.SelectOption(
-                label=guild.name[:100] or "Servidor sem nome",
-                value=str(guild.id),
-                description=f"ID: {guild.id}",
-                default=guild.id == self.developer_view.target_guild_id,
-            )
-            for guild in self.guilds[start : start + 25]
-        ]
-
-    def set_page(self, page: int) -> None:
-        self.developer_view.guild_page = page
-        self.options = self.options_for_page(page)
-        self.placeholder = (
-            f"Servidor para sair · página {page + 1} de {self.page_count}"
-        )
-
-    async def callback(self, interaction: discord.Interaction) -> None:
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
         if interaction.user.id != DEVELOPER_ID:
-            return await interaction.response.send_message(
-                "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
+            await interaction.response.send_message(
+                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
             )
-        if not self.values or self.values[0] == "_none":
-            return await interaction.response.send_message(
-                "Não há servidores conectados para selecionar.", ephemeral=True
-            )
-        self.developer_view.target_guild_id = int(self.values[0])
-        await interaction.response.defer()
+            return False
+        return True
 
+    def start_monitoring(self, message: discord.Message | None) -> None:
+        self.message = message
+        if self.monitor_task is None or self.monitor_task.done():
+            self.monitor_task = asyncio.create_task(self.monitor_updates())
 
-class DeveloperGuildPageButton(discord.ui.Button):
-    def __init__(self, direction: int):
-        self.direction = direction
-        label = "Página anterior" if direction < 0 else "Próxima página"
-        super().__init__(label=label, style=discord.ButtonStyle.secondary, row=3)
+    async def monitor_updates(self) -> None:
+        await self.menu.load_runtime_commit_title()
+        while not self.is_finished():
+            await asyncio.sleep(10)
+            if self.section != "monitoring" or self.message is None:
+                continue
+            async with self.update_lock:
+                if self.section != "monitoring" or self.message is None:
+                    continue
+                try:
+                    await self.message.edit(
+                        view=components_v2(
+                            self.embed(),
+                            view=self,
+                            hero_url=self.menu.banner_url(),
+                        )
+                    )
+                except discord.NotFound:
+                    return
+                except discord.HTTPException as error:
+                    print(
+                        f"Não foi possível atualizar o monitor do desenvolvedor: {error}",
+                        flush=True,
+                    )
+                    return
 
-    async def callback(self, interaction: discord.Interaction) -> None:
-        if interaction.user.id != DEVELOPER_ID:
-            return await interaction.response.send_message(
-                "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
-            )
-        view: DeveloperToolsView = self.view
-        page_count = view.guild_select.page_count
-        view.guild_page = min(
-            max(0, view.guild_page + self.direction), page_count - 1
-        )
-        view.target_guild_id = None
-        view.guild_select.set_page(view.guild_page)
-        view.refresh_guild_page_buttons()
-        await interaction.response.edit_message(
-            embeds=[],
-            view=components_v2(
-                view.menu.restricted_embed(view.guild_id),
-                view=view,
-                hero_url=view.menu.banner_url(),
-            ),
-        )
+    def stop_monitoring(self) -> None:
+        if self.monitor_task is not None and not self.monitor_task.done():
+            self.monitor_task.cancel()
+        self.monitor_task = None
+
+    async def on_timeout(self) -> None:
+        self.stop_monitoring()
 
 
 class ConfirmDeveloperActionButton(discord.ui.Button):
@@ -2058,6 +2161,12 @@ class ConfirmDeveloperActionButton(discord.ui.Button):
                 "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
             )
         view: ConfirmDeveloperActionView = self.view
+        if view.completed or view.executing:
+            return await interaction.response.send_message(
+                "Esta ação já foi confirmada ou está em andamento.",
+                ephemeral=True,
+            )
+        view.executing = True
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             result = await view.menu.execute_restricted_action(
@@ -2067,9 +2176,19 @@ class ConfirmDeveloperActionButton(discord.ui.Button):
                 view.target_guild_id,
             )
         except Exception as error:
+            view.executing = False
             return await interaction.followup.send(
                 f"A ação falhou: {type(error).__name__}: {error}", ephemeral=True
             )
+        view.executing = False
+        view.completed = True
+        for item in view.children:
+            item.disabled = True
+        if interaction.message is not None:
+            try:
+                await interaction.message.edit(view=view)
+            except discord.HTTPException as error:
+                result += f"\nA ação foi executada, mas não consegui desativar os botões: {error}"
         await interaction.followup.send(result, ephemeral=True)
         if view.action == "shutdown":
             await view.menu.bot.close()
@@ -2086,14 +2205,20 @@ class CancelDeveloperActionButton(discord.ui.Button):
             return await interaction.response.send_message(
                 "A Área Restrita é exclusiva do desenvolvedor.", ephemeral=True
             )
+        view = DeveloperToolsView(
+            self.menu,
+            self.guild_id,
+            section="actions",
+        )
         await interaction.response.edit_message(
             embeds=[],
             view=components_v2(
-                self.menu.restricted_embed(self.guild_id),
-                view=DeveloperToolsView(self.menu, self.guild_id),
+                view.embed(),
+                view=view,
                 hero_url=self.menu.banner_url(),
             ),
         )
+        view.start_monitoring(interaction.message)
 
 
 class ConfirmDeveloperActionView(ComponentsV2View):
@@ -2110,6 +2235,8 @@ class ConfirmDeveloperActionView(ComponentsV2View):
         self.action = action
         self.command_name = command_name
         self.target_guild_id = target_guild_id
+        self.completed = False
+        self.executing = False
         self.add_item(ConfirmDeveloperActionButton())
         self.add_item(CancelDeveloperActionButton(menu, guild_id))
 
@@ -3281,6 +3408,23 @@ class AdministratorConfirmationView(ComponentsV2View):
 class Menu(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.github_repo_slug = os.getenv(
+            "RENDER_GIT_REPO_SLUG", DEFAULT_GITHUB_REPO_SLUG
+        ).strip()
+        if not re.fullmatch(
+            r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+            self.github_repo_slug,
+        ):
+            self.github_repo_slug = DEFAULT_GITHUB_REPO_SLUG
+        self.github_repository_url = (
+            f"https://github.com/{self.github_repo_slug}"
+        )
+        self.runtime_commit_sha = os.getenv("RENDER_GIT_COMMIT", "").strip()
+        if not self.runtime_commit_sha:
+            self.runtime_commit_sha = self.read_local_commit_sha()
+        self.runtime_commit_title: str | None = None
+        self.commit_title_lookup_done = False
+        self.commit_title_lock = asyncio.Lock()
         self.config: dict[str, dict] = {}
         self.invites: dict[int, str] = {}
         self.pool: asyncpg.Pool | None = None
@@ -3290,6 +3434,96 @@ class Menu(commands.Cog):
         self.recent_delete_audit_entries: dict[
             tuple[int, int], list[tuple[discord.AuditLogEntry, bool]]
         ] = {}
+
+    @staticmethod
+    def read_local_commit_sha() -> str:
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=Path(__file__).resolve().parent.parent,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return result.stdout.strip()
+
+    async def load_runtime_commit_title(self, *, retry: bool = False) -> None:
+        async with self.commit_title_lock:
+            if self.commit_title_lookup_done and not (
+                retry
+                and self.runtime_commit_title is not None
+                and self.runtime_commit_title.startswith("Indisponível")
+            ):
+                return
+            self.commit_title_lookup_done = True
+            if not self.runtime_commit_sha:
+                self.runtime_commit_title = "SHA do commit não fornecido"
+                return
+            if not re.fullmatch(r"[0-9a-fA-F]{7,40}", self.runtime_commit_sha):
+                self.runtime_commit_title = "Indisponível (SHA de commit inválido)"
+                return
+
+            git_error: Exception | None = None
+            try:
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        "git",
+                        "show",
+                        "-s",
+                        "--format=%s",
+                        self.runtime_commit_sha,
+                    ],
+                    cwd=Path(__file__).resolve().parent.parent,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                git_error = error
+            else:
+                title = result.stdout.strip()
+                if title:
+                    self.runtime_commit_title = title[:900]
+                    return
+
+            api_url = (
+                f"https://api.github.com/repos/{self.github_repo_slug}"
+                f"/commits/{self.runtime_commit_sha}"
+            )
+            timeout = aiohttp.ClientTimeout(total=10)
+            try:
+                async with aiohttp.ClientSession(
+                    timeout=timeout,
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": "HakariDiscordBot",
+                    },
+                ) as session:
+                    async with session.get(api_url) as response:
+                        if response.status != 200:
+                            self.runtime_commit_title = (
+                                f"Indisponível (GitHub HTTP {response.status})"
+                            )
+                            return
+                        payload = await response.json()
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+                details = type(error).__name__
+                if git_error is not None:
+                    details += f"; git: {type(git_error).__name__}"
+                self.runtime_commit_title = f"Indisponível ({details})"
+                return
+
+            commit = payload.get("commit") if isinstance(payload, dict) else None
+            metadata = commit.get("message") if isinstance(commit, dict) else None
+            if isinstance(metadata, str) and metadata.strip():
+                self.runtime_commit_title = metadata.splitlines()[0].strip()[:900]
+            else:
+                self.runtime_commit_title = "Indisponível (resposta GitHub inválida)"
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -4121,7 +4355,13 @@ class Menu(commands.Cog):
             return False
         return True
 
-    def restricted_embed(self, guild_id: int | None = None) -> discord.Embed:
+    def developer_monitoring_embed(self) -> discord.Embed:
+        latency_ms = self.bot.latency * 1000
+        latency = (
+            f"{round(latency_ms)} ms"
+            if math.isfinite(latency_ms)
+            else "Indisponível"
+        )
         status_name = next(
             (
                 label
@@ -4131,63 +4371,123 @@ class Menu(commands.Cog):
             "Desconhecido",
         )
         embed = discord.Embed(
-            title=f"Boas vindas ao seu painel exclusivo, <@{DEVELOPER_ID}>.",
+            title="Monitoramento do bot",
             description=(
-                "Painel de operações globais e por servidor. Escolha uma ação e "
-                "revise a confirmação antes de executá-la."
+                f"**Estado:** {'Conectado' if self.bot.is_ready() else 'Inicializando'} · "
+                f"**Latência:** {latency} · "
+                f"**Servidores:** {len(self.bot.guilds)} · **Status:** {status_name}"
+            ),
+            color=discord.Color.green()
+            if self.bot.is_ready()
+            else discord.Color.orange(),
+            timestamp=discord.utils.utcnow(),
+        )
+        embed.add_field(
+            name="Consumo do processo do bot",
+            value=(
+                f"**CPU:** {getattr(self.bot, 'process_cpu_percent', 0.0):.1f}%\n"
+                f"**RAM:** {getattr(self.bot, 'process_memory_used_mb', 0.0):.1f} MB "
+                f"({getattr(self.bot, 'process_memory_percent', 0.0):.2f}% da memória do host)"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Código em execução",
+            value=(
+                f"**Commit:** `{self.runtime_commit_sha or 'indisponível'}`\n"
+                f"**Título:** {self.runtime_commit_title or 'Consultando metadados do commit…'}"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Repositório GitHub",
+            value=f"[{self.github_repository_url}]({self.github_repository_url})",
+            inline=False,
+        )
+        embed.set_footer(text="Atualização automática a cada 10 segundos")
+        return embed
+
+    def developer_components_embed(self) -> discord.Embed:
+        def flatten_app_commands(
+            commands_list: list[app_commands.Command | app_commands.Group],
+            parents: str = "",
+        ) -> list[str]:
+            names: list[str] = []
+            for command in commands_list:
+                command_path = f"{parents}{command.name}"
+                if isinstance(command, app_commands.Group):
+                    names.extend(
+                        flatten_app_commands(
+                            command.commands,
+                            f"{command_path} ",
+                        )
+                    )
+                else:
+                    names.append(f"/{command_path}")
+            return names
+
+        def fit_lines(lines: list[str], limit: int) -> str:
+            included: list[str] = []
+            length = 0
+            for line in lines:
+                addition = len(line) + (1 if included else 0)
+                if length + addition > limit:
+                    break
+                included.append(line)
+                length += addition
+            omitted = len(lines) - len(included)
+            if omitted:
+                included.append(f"… e mais {omitted}")
+            return "\n".join(included) or "Nenhum item carregado"
+
+        cog_names = sorted(self.bot.cogs)
+        prefix = (
+            self.bot.command_prefix
+            if isinstance(self.bot.command_prefix, str)
+            else ","
+        )
+        command_names = flatten_app_commands(self.bot.tree.get_commands())
+        command_names.extend(
+            f"{prefix}{command.qualified_name}"
+            for command in self.bot.walk_commands()
+        )
+        command_names = sorted(set(command_names), key=str.casefold)
+
+        embed = discord.Embed(
+            title="Cogs e comandos",
+            description=(
+                "Cogs presentes em `bot.cogs` e comandos registrados na árvore "
+                "slash ou no processador de prefixo."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(
+            name=f"Cogs carregadas ({len(cog_names)})",
+            value=fit_lines([f"✅ `{name}`" for name in cog_names], 950),
+            inline=False,
+        )
+        embed.add_field(
+            name=f"Comandos registrados ({len(command_names)})",
+            value=fit_lines(
+                [f"✅ `{name}`" for name in command_names],
+                2200,
+            ),
+            inline=False,
+        )
+        return embed
+
+    @staticmethod
+    def developer_actions_embed() -> discord.Embed:
+        return discord.Embed(
+            title="Ações do desenvolvedor",
+            description=(
+                "Escolha um botão para continuar. Ações destrutivas pedem confirmação. "
+                "**Atualizar código e reiniciar** solicita ao Render o deploy do commit "
+                "mais recente; **Sair de um servidor** abre um formulário para informar "
+                "o nome exato ou o ID."
             ),
             color=discord.Color.red(),
         )
-        embed.add_field(
-            name="📡 Estado do bot",
-            value=(
-                f"**Servidores:** {len(self.bot.guilds)}\n"
-                f"**Latência:** {round(self.bot.latency * 1000)} ms\n"
-                f"**CPU do host:** {getattr(self.bot, 'host_cpu_percent', 0.0):.1f}%\n"
-                f"**RAM do host:** "
-                f"{getattr(self.bot, 'host_memory_used_gb', 0.0):.1f}/"
-                f"{getattr(self.bot, 'host_memory_total_gb', 0.0):.1f} GB "
-                f"({getattr(self.bot, 'host_memory_percent', 0.0):.1f}%)\n"
-                f"**Status:** {status_name}\n"
-                f"**Servidor do painel:** `{guild_id}`"
-                if guild_id is not None
-                else (
-                    f"**Servidores:** {len(self.bot.guilds)}\n"
-                    f"**Latência:** {round(self.bot.latency * 1000)} ms\n"
-                    f"**CPU do host:** {getattr(self.bot, 'host_cpu_percent', 0.0):.1f}%\n"
-                    f"**RAM do host:** "
-                    f"{getattr(self.bot, 'host_memory_used_gb', 0.0):.1f}/"
-                    f"{getattr(self.bot, 'host_memory_total_gb', 0.0):.1f} GB "
-                    f"({getattr(self.bot, 'host_memory_percent', 0.0):.1f}%)\n"
-                    f"**Status:** {status_name}"
-                )
-            ),
-            inline=True,
-        )
-        embed.add_field(
-            name="🧰 Ações disponíveis",
-            value=(
-                "• Desligar o bot\n"
-                "• Dessincronizar um comando global\n"
-                "• Resetar as configurações de todos os servidores\n"
-                "• Sincronizar comandos globais\n"
-                "• Recarregar cogs já carregadas (não busca commits)\n"
-                "• Solicitar deploy do commit mais recente do GitHub no Render\n"
-                "• Alterar o status online/ausente/DND/invisível\n"
-                "• Sair de um servidor e apagar somente os dados dele\n"
-                "• Associar um cargo pessoal a uma pessoa"
-            ),
-            inline=True,
-        )
-        embed.add_field(
-            name="🧩 Cogs carregadas",
-            value=(", ".join(self.bot.cogs.keys()) or "Nenhuma")[:1024],
-            inline=False,
-        )
-        embed.set_footer(
-            text="Apenas você pode usar este painel · ações destrutivas exigem confirmação"
-        )
-        return embed
 
     async def execute_restricted_action(
         self,
@@ -4370,12 +4670,13 @@ class Menu(commands.Cog):
         view = DeveloperToolsView(self, interaction.guild.id)
         await interaction.response.send_message(
             view=components_v2(
-                self.restricted_embed(interaction.guild.id),
+                view.embed(),
                 view=view,
                 hero_url=self.banner_url(),
             ),
             ephemeral=True,
         )
+        view.start_monitoring(await interaction.original_response())
 
     @app_commands.command(name="menu_sync", description="Atualiza os comandos globais do bot")
     @app_commands.guild_only()
