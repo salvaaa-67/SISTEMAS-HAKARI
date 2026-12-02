@@ -32,6 +32,7 @@ from .ticket import ticket_config_defaults, validate_ticket_config
 
 
 DEVELOPER_ID = 1527458278106202245
+RENDER_DEPLOY_HOOK_URL = os.getenv("RENDER_DEPLOY_HOOK_URL", "").strip()
 RANKING_INTRO_DESCRIPTION_MAX_LENGTH = 1500
 MAX_AI_AUDIO_VOICES = 25
 DEVELOPER_PRESENCE_STATUSES = {
@@ -1731,6 +1732,24 @@ class RestrictedAreaButton(discord.ui.Button):
         )
 
 
+class AdministratorMenuButton(discord.ui.Button):
+    def __init__(self, menu: "Menu"):
+        super().__init__(label="Menu administrador", style=discord.ButtonStyle.primary, row=4)
+        self.menu = menu
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not has_native_administrator(interaction):
+            return await interaction.response.send_message(
+                "Este menu exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+        view = AdministratorToolsView(self.menu, interaction.guild_id)
+        await interaction.response.edit_message(
+            embeds=[],
+            view=components_v2(view.embed(), view=view),
+        )
+
+
 class DeveloperPersonalRoleButton(discord.ui.Button):
     def __init__(self, menu: "Menu"):
         super().__init__(
@@ -1767,7 +1786,14 @@ class DeveloperActionSelect(discord.ui.Select):
             min_values=1,
             max_values=1,
             options=[
-                discord.SelectOption(label="Hot-Reload das cogs", value="hot_reload"),
+                discord.SelectOption(
+                    label="Recarregar cogs carregadas (sem buscar commit)",
+                    value="hot_reload",
+                ),
+                discord.SelectOption(
+                    label="Publicar o commit mais recente no Render",
+                    value="deploy_latest",
+                ),
                 discord.SelectOption(label="Desligar bot", value="shutdown"),
                 discord.SelectOption(label="Dessincronizar comando global", value="unsync"),
                 discord.SelectOption(label="Resetar todas as configurações", value="reset"),
@@ -1849,6 +1875,7 @@ class RunDeveloperActionButton(discord.ui.Button):
             )
         labels = {
             "hot_reload": "recarregar as cogs sem reiniciar o bot",
+            "deploy_latest": "publicar o commit mais recente do GitHub no Render",
             "shutdown": "desligar o bot",
             "unsync": f"dessincronizar globalmente `/{command_name}`",
             "reset": "apagar as configurações de todos os servidores",
@@ -2352,6 +2379,903 @@ class MenuView(ComponentsV2View):
         self.add_item(AccessButton())
         if self.user_id == DEVELOPER_ID:
             self.add_item(RestrictedAreaButton(self.menu))
+        guild = self.menu.bot.get_guild(self.guild_id)
+        member = guild.get_member(self.user_id) if guild and self.user_id else None
+        if member is not None and member.guild_permissions.administrator:
+            self.add_item(AdministratorMenuButton(self.menu))
+
+
+def has_native_administrator(interaction: discord.Interaction) -> bool:
+    return (
+        isinstance(interaction.user, discord.Member)
+        and interaction.user.guild_permissions.administrator
+    )
+
+
+ADMINISTRATOR_ACTIONS = {
+    "ban": "Banir uma pessoa",
+    "ban_mass": "Banir várias pessoas (máx. 25)",
+    "mute": "Silenciar uma pessoa",
+    "mute_mass": "Silenciar várias pessoas (máx. 25)",
+    "role_create": "Criar um cargo",
+    "role_edit": "Editar um cargo",
+    "role_delete": "Excluir um cargo",
+    "automod_create": "Criar regra AutoMod (palavras-chave)",
+    "automod_edit": "Editar regra AutoMod (palavras-chave)",
+    "automod_delete": "Excluir regra AutoMod",
+}
+
+
+class AdministratorActionSelect(discord.ui.Select):
+    def __init__(self):
+        super().__init__(
+            placeholder="Escolha uma ação administrativa",
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(label=label, value=action)
+                for action, label in ADMINISTRATOR_ACTIONS.items()
+            ],
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdministratorToolsView = self.view
+        view.action = self.values[0]
+        view.selected_member_ids = []
+        view.selected_role_id = None
+        view.selected_automod_rule_id = None
+        if view.action in {"automod_edit", "automod_delete"}:
+            guild = interaction.guild
+            if guild is None:
+                return await interaction.response.send_message(
+                    "Este painel só funciona dentro de um servidor.",
+                    ephemeral=True,
+                )
+            try:
+                view.set_automod_rules(await guild.fetch_automod_rules())
+            except discord.Forbidden:
+                return await interaction.response.send_message(
+                    "O bot não tem permissão para consultar as regras do AutoMod.",
+                    ephemeral=True,
+                )
+            except discord.HTTPException as error:
+                return await interaction.response.send_message(
+                    f"Não foi possível consultar o AutoMod: {error}",
+                    ephemeral=True,
+                )
+        await interaction.response.edit_message(
+            embeds=[],
+            view=components_v2(view.embed(), view=view),
+        )
+
+
+class AdministratorMemberSelect(discord.ui.UserSelect):
+    def __init__(self):
+        super().__init__(
+            placeholder="Selecione até 25 membros para banir/silenciar",
+            min_values=1,
+            max_values=25,
+            row=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdministratorToolsView = self.view
+        view.selected_member_ids = [member.id for member in self.values]
+        await interaction.response.defer()
+
+
+class AdministratorRoleSelect(discord.ui.RoleSelect):
+    def __init__(self):
+        super().__init__(
+            placeholder="Selecione um cargo para editar ou excluir",
+            min_values=1,
+            max_values=1,
+            row=2,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdministratorToolsView = self.view
+        view.selected_role_id = self.values[0].id
+        await interaction.response.defer()
+
+
+class AdministratorAutoModSelect(discord.ui.Select):
+    def __init__(self):
+        super().__init__(
+            placeholder="Atualize a lista escolhendo uma ação AutoMod",
+            min_values=1,
+            max_values=1,
+            options=[discord.SelectOption(label="Nenhuma regra carregada", value="_none")],
+            disabled=True,
+            row=3,
+        )
+
+    def set_rules(self, rules: list[discord.AutoModRule]) -> None:
+        self.options = [
+            discord.SelectOption(
+                label=rule.name[:100] or "Regra sem nome",
+                value=str(rule.id),
+                description=f"Tipo: {rule.trigger.type}"[:100],
+            )
+            for rule in rules[:25]
+        ] or [discord.SelectOption(label="Nenhuma regra AutoMod", value="_none")]
+        self.disabled = not rules
+        self.placeholder = (
+            "Selecione uma regra AutoMod"
+            if rules
+            else "Nenhuma regra AutoMod encontrada"
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdministratorToolsView = self.view
+        if self.values and self.values[0] != "_none":
+            view.selected_automod_rule_id = int(self.values[0])
+        await interaction.response.defer()
+
+
+class AdministratorRunButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Continuar", style=discord.ButtonStyle.primary, row=4)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdministratorToolsView = self.view
+        if view.action is None:
+            return await interaction.response.send_message(
+                "Escolha uma ação administrativa primeiro.",
+                ephemeral=True,
+            )
+
+        if view.action in {"ban", "ban_mass", "mute", "mute_mass"}:
+            if not view.selected_member_ids:
+                return await interaction.response.send_message(
+                    "Selecione pelo menos um membro.",
+                    ephemeral=True,
+                )
+            if view.action in {"ban", "mute"} and len(view.selected_member_ids) != 1:
+                return await interaction.response.send_message(
+                    "Essa ação aceita somente um membro. Escolha a opção em massa "
+                    "para selecionar vários.",
+                    ephemeral=True,
+                )
+            return await interaction.response.send_modal(
+                AdministratorModerationModal(
+                    view.menu,
+                    view.action,
+                    view.guild_id,
+                    view.selected_member_ids,
+                )
+            )
+
+        if view.action == "role_create":
+            return await interaction.response.send_modal(
+                AdministratorCreateRoleModal(view.guild_id)
+            )
+        if view.action == "role_edit":
+            if view.selected_role_id is None:
+                return await interaction.response.send_message(
+                    "Selecione o cargo que deseja editar.",
+                    ephemeral=True,
+                )
+            guild = interaction.guild
+            role = guild.get_role(view.selected_role_id) if guild else None
+            if role is None:
+                return await interaction.response.send_message(
+                    "Esse cargo não existe mais neste servidor.",
+                    ephemeral=True,
+                )
+            return await interaction.response.send_modal(
+                AdministratorEditRoleModal(
+                    view.guild_id,
+                    view.selected_role_id,
+                    role.name,
+                )
+            )
+        if view.action == "role_delete":
+            if view.selected_role_id is None:
+                return await interaction.response.send_message(
+                    "Selecione o cargo que deseja excluir.",
+                    ephemeral=True,
+                )
+            guild = interaction.guild
+            role = guild.get_role(view.selected_role_id) if guild else None
+            if role is None:
+                return await interaction.response.send_message(
+                    "Esse cargo não existe mais neste servidor.",
+                    ephemeral=True,
+                )
+            return await interaction.response.edit_message(
+                embeds=[],
+                view=components_v2(
+                    discord.Embed(
+                        title="Confirmar exclusão do cargo",
+                        description=(
+                            f"Excluir {role.mention} (**{role.name}**) é uma ação "
+                            "permanente. Deseja continuar?"
+                        ),
+                        color=discord.Color.red(),
+                    ),
+                    view=AdministratorConfirmationView(
+                        view.menu,
+                        view.guild_id,
+                        "role_delete",
+                        role_id=role.id,
+                    ),
+                ),
+            )
+        if view.action == "automod_create":
+            return await interaction.response.send_modal(
+                AdministratorAutoModModal(view.guild_id)
+            )
+        if view.action in {"automod_edit", "automod_delete"}:
+            rule = view.automod_rules.get(view.selected_automod_rule_id or 0)
+            if rule is None:
+                return await interaction.response.send_message(
+                    "Selecione uma regra AutoMod carregada no menu.",
+                    ephemeral=True,
+                )
+            if view.action == "automod_edit":
+                return await interaction.response.send_modal(
+                    AdministratorAutoModModal(view.guild_id, rule)
+                )
+            return await interaction.response.edit_message(
+                embeds=[],
+                view=components_v2(
+                    discord.Embed(
+                        title="Confirmar exclusão da regra AutoMod",
+                        description=(
+                            f"A regra **{rule.name}** será removida permanentemente. "
+                            "Deseja continuar?"
+                        ),
+                        color=discord.Color.red(),
+                    ),
+                    view=AdministratorConfirmationView(
+                        view.menu,
+                        view.guild_id,
+                        "automod_delete",
+                        automod_rule_id=rule.id,
+                    ),
+                ),
+            )
+
+
+class AdministratorBackButton(discord.ui.Button):
+    def __init__(self, menu: "Menu"):
+        super().__init__(
+            label="Voltar ao menu geral",
+            style=discord.ButtonStyle.secondary,
+            row=4,
+        )
+        self.menu = menu
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not self.menu.can_access(interaction.user.id, interaction.guild_id):
+            return await interaction.response.send_message(
+                "Para abrir o menu geral, use `/menu` e confirme seu acesso.",
+                ephemeral=True,
+            )
+        view = MenuView(self.menu, interaction.guild_id, interaction.user.id)
+        await interaction.response.edit_message(
+            embeds=[],
+            view=view.message_view(interaction.guild),
+        )
+
+
+class AdministratorToolsView(ComponentsV2View):
+    def __init__(self, menu: "Menu", guild_id: int | None):
+        super().__init__(timeout=300)
+        self.menu = menu
+        self.guild_id = guild_id
+        self.action: str | None = None
+        self.selected_member_ids: list[int] = []
+        self.selected_role_id: int | None = None
+        self.selected_automod_rule_id: int | None = None
+        self.automod_rules: dict[int, discord.AutoModRule] = {}
+        self.automod_select = AdministratorAutoModSelect()
+        self.add_item(AdministratorActionSelect())
+        self.add_item(AdministratorMemberSelect())
+        self.add_item(AdministratorRoleSelect())
+        self.add_item(self.automod_select)
+        self.add_item(AdministratorRunButton())
+        self.add_item(AdministratorBackButton(menu))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if not has_native_administrator(interaction):
+            await interaction.response.send_message(
+                "Este menu exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    def set_automod_rules(self, rules: list[discord.AutoModRule]) -> None:
+        self.automod_rules = {rule.id: rule for rule in rules}
+        self.selected_automod_rule_id = None
+        self.automod_select.set_rules(rules)
+
+    def embed(self) -> discord.Embed:
+        guild = self.menu.bot.get_guild(self.guild_id) if self.guild_id else None
+        embed = discord.Embed(
+            title=f"Menu administrador · {guild.name if guild else 'Servidor'}",
+            description=(
+                "Acesso restrito à permissão **Administrator** nativa do Discord. "
+                "Selecione uma ação e seus alvos; ações de moderação em massa "
+                "aceitam até 25 membros e exigem confirmação.\n\n"
+                "O painel gerencia regras AutoMod de palavras-chave. O bot precisa "
+                "das permissões de cargos e de gerenciamento do servidor para as "
+                "ações correspondentes."
+            ),
+            color=discord.Color.blurple(),
+        )
+        if self.action:
+            embed.add_field(
+                name="Ação selecionada",
+                value=ADMINISTRATOR_ACTIONS[self.action],
+                inline=False,
+            )
+        return embed
+
+
+class AdministratorModerationModal(HotReloadAwareModal):
+    def __init__(
+        self,
+        menu: "Menu",
+        action: str,
+        guild_id: int | None,
+        member_ids: list[int],
+    ):
+        super().__init__(title="Detalhes da ação de moderação")
+        self.menu = menu
+        self.action = action
+        self.guild_id = guild_id
+        self.member_ids = member_ids
+        self.reason = discord.ui.TextInput(
+            label="Motivo",
+            placeholder="Motivo da ação",
+            max_length=400,
+            required=True,
+        )
+        self.add_item(self.reason)
+        self.duration: discord.ui.TextInput | None = None
+        if action in {"mute", "mute_mass"}:
+            self.duration = discord.ui.TextInput(
+                label="Duração (ex.: 30min, 2h, 7d)",
+                placeholder="30min",
+                max_length=20,
+                required=True,
+            )
+            self.add_item(self.duration)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if not has_native_administrator(interaction):
+            await interaction.response.send_message(
+                "Esta ação exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None or guild.id != self.guild_id:
+            return await interaction.response.send_message(
+                "Este painel só funciona dentro do servidor em que foi aberto.",
+                ephemeral=True,
+            )
+        seconds = None
+        if self.duration is not None:
+            admin = self.menu.bot.get_cog("Admin")
+            if admin is None or not hasattr(admin, "_parse_duration"):
+                return await interaction.response.send_message(
+                    "O serviço de moderação não está disponível.",
+                    ephemeral=True,
+                )
+            seconds = admin._parse_duration(self.duration.value)
+            if seconds is None or seconds > 28 * 24 * 60 * 60:
+                return await interaction.response.send_message(
+                    "Informe uma duração válida entre 1 segundo e 28 dias "
+                    "(ex.: `30min`, `2h`, `7d`).",
+                    ephemeral=True,
+                )
+        action_label = ADMINISTRATOR_ACTIONS[self.action]
+        targets = ", ".join(f"<@{member_id}>" for member_id in self.member_ids)
+        description = (
+            f"**Ação:** {action_label}\n"
+            f"**Alvos:** {targets}\n"
+            f"**Motivo:** {self.reason.value}"
+        )
+        if seconds is not None:
+            description += f"\n**Duração:** {self.duration.value}"
+        await interaction.response.send_message(
+            view=components_v2(
+                discord.Embed(
+                    title="Confirme a ação de moderação",
+                    description=description,
+                    color=discord.Color.orange(),
+                ),
+                view=AdministratorConfirmationView(
+                    self.menu,
+                    self.guild_id,
+                    self.action,
+                    member_ids=self.member_ids,
+                    reason=self.reason.value,
+                    duration_seconds=seconds,
+                ),
+            ),
+            ephemeral=True,
+        )
+
+
+class AdministratorCreateRoleModal(HotReloadAwareModal):
+    def __init__(self, guild_id: int | None):
+        super().__init__(title="Criar cargo")
+        self.guild_id = guild_id
+        self.name_input = discord.ui.TextInput(
+            label="Nome do cargo",
+            max_length=100,
+            required=True,
+        )
+        self.color_input = discord.ui.TextInput(
+            label="Cor hexadecimal (opcional)",
+            placeholder="#5865F2",
+            max_length=7,
+            required=False,
+        )
+        self.add_item(self.name_input)
+        self.add_item(self.color_input)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if not has_native_administrator(interaction):
+            await interaction.response.send_message(
+                "Esta ação exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None or guild.id != self.guild_id:
+            return await interaction.response.send_message(
+                "Este painel só funciona dentro de um servidor.",
+                ephemeral=True,
+            )
+        bot_member = guild.me
+        if bot_member is None or not bot_member.guild_permissions.manage_roles:
+            return await interaction.response.send_message(
+                "O bot precisa da permissão Gerenciar cargos.",
+                ephemeral=True,
+            )
+        try:
+            color = parse_role_color(self.color_input.value)
+            role = await guild.create_role(
+                name=self.name_input.value,
+                color=color or discord.Color.default(),
+                reason=f"Criado pelo administrador {interaction.user}",
+            )
+        except ValueError as error:
+            return await interaction.response.send_message(str(error), ephemeral=True)
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "O Discord não permitiu criar o cargo. Verifique a hierarquia do bot.",
+                ephemeral=True,
+            )
+        except discord.HTTPException as error:
+            return await interaction.response.send_message(
+                f"Não foi possível criar o cargo: {error}",
+                ephemeral=True,
+            )
+        await interaction.response.send_message(
+            f"Cargo {role.mention} criado com sucesso.",
+            ephemeral=True,
+        )
+
+
+class AdministratorEditRoleModal(HotReloadAwareModal):
+    def __init__(self, guild_id: int | None, role_id: int, role_name: str):
+        super().__init__(title="Editar cargo")
+        self.guild_id = guild_id
+        self.role_id = role_id
+        self.name_input = discord.ui.TextInput(
+            label="Novo nome",
+            default=role_name,
+            max_length=100,
+            required=True,
+        )
+        self.color_input = discord.ui.TextInput(
+            label="Nova cor hexadecimal (opcional)",
+            placeholder="#5865F2",
+            max_length=7,
+            required=False,
+        )
+        self.add_item(self.name_input)
+        self.add_item(self.color_input)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if not has_native_administrator(interaction):
+            await interaction.response.send_message(
+                "Esta ação exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        role = guild.get_role(self.role_id) if guild else None
+        if guild is None or guild.id != self.guild_id or role is None:
+            return await interaction.response.send_message(
+                "O cargo selecionado não existe mais neste servidor.",
+                ephemeral=True,
+            )
+        bot_member = guild.me
+        if (
+            role.is_default()
+            or role.managed
+            or bot_member is None
+            or not bot_member.guild_permissions.manage_roles
+            or role >= bot_member.top_role
+        ):
+            return await interaction.response.send_message(
+                "O cargo não pode ser editado: confira se não é gerenciado e se "
+                "está abaixo do cargo mais alto do bot.",
+                ephemeral=True,
+            )
+        try:
+            color_text = self.color_input.value.strip()
+            kwargs: dict[str, object] = {"name": self.name_input.value}
+            if color_text:
+                kwargs["color"] = parse_role_color(color_text)
+            await role.edit(
+                **kwargs,
+                reason=f"Editado pelo administrador {interaction.user}",
+            )
+        except ValueError as error:
+            return await interaction.response.send_message(str(error), ephemeral=True)
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "O Discord não permitiu editar o cargo. Verifique a hierarquia do bot.",
+                ephemeral=True,
+            )
+        except discord.HTTPException as error:
+            return await interaction.response.send_message(
+                f"Não foi possível editar o cargo: {error}",
+                ephemeral=True,
+            )
+        await interaction.response.send_message(
+            "Cargo atualizado com sucesso.",
+            ephemeral=True,
+        )
+
+
+def parse_role_color(value: str) -> discord.Color | None:
+    if not value.strip():
+        return None
+    normalized = value.strip().removeprefix("#")
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", normalized):
+        raise ValueError("A cor deve estar no formato hexadecimal `#RRGGBB`.")
+    return discord.Color(int(normalized, 16))
+
+
+class AdministratorAutoModModal(HotReloadAwareModal):
+    def __init__(
+        self,
+        guild_id: int | None,
+        rule: discord.AutoModRule | None = None,
+    ):
+        super().__init__(
+            title="Editar regra AutoMod" if rule else "Criar regra AutoMod"
+        )
+        self.guild_id = guild_id
+        self.rule_id = rule.id if rule else None
+        self.name_input = discord.ui.TextInput(
+            label="Nome da regra",
+            default=rule.name if rule else "",
+            max_length=100,
+            required=True,
+        )
+        self.enabled_input = discord.ui.TextInput(
+            label="Ativa? (sim/não)",
+            default="sim" if rule is None or rule.enabled else "não",
+            max_length=3,
+            required=True,
+        )
+        self.add_item(self.name_input)
+        self.add_item(self.enabled_input)
+        self.keywords_input: discord.ui.TextInput | None = None
+        if rule is None or rule.trigger.type == discord.AutoModRuleTriggerType.keyword:
+            existing_keywords = (
+                "\n".join(rule.trigger.keyword_filter or [])[:1000]
+                if rule is not None
+                else ""
+            )
+            self.keywords_input = discord.ui.TextInput(
+                label="Palavras ou frases (uma por linha)",
+                default=existing_keywords,
+                placeholder="palavra1\nfrase proibida",
+                max_length=1000,
+                required=True,
+                style=discord.TextStyle.paragraph,
+            )
+            self.add_item(self.keywords_input)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if not has_native_administrator(interaction):
+            await interaction.response.send_message(
+                "Esta ação exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None or guild.id != self.guild_id:
+            return await interaction.response.send_message(
+                "Este painel só funciona dentro de um servidor.",
+                ephemeral=True,
+            )
+        bot_member = guild.me
+        if bot_member is None or not bot_member.guild_permissions.manage_guild:
+            return await interaction.response.send_message(
+                "O bot precisa da permissão Gerenciar servidor para configurar o AutoMod.",
+                ephemeral=True,
+            )
+        enabled_text = self.enabled_input.value.strip().casefold()
+        if enabled_text not in {"sim", "não", "nao"}:
+            return await interaction.response.send_message(
+                "Informe `sim` ou `não` no campo de ativação.",
+                ephemeral=True,
+            )
+        enabled = enabled_text == "sim"
+        keywords: list[str] = []
+        if self.keywords_input is not None:
+            keywords = [
+                keyword.strip()
+                for keyword in self.keywords_input.value.replace(",", "\n").splitlines()
+                if keyword.strip()
+            ]
+            if not keywords or len(keywords) > 100:
+                return await interaction.response.send_message(
+                    "Informe de 1 a 100 palavras ou frases.",
+                    ephemeral=True,
+                )
+        trigger = (
+            discord.AutoModTrigger(
+                type=discord.AutoModRuleTriggerType.keyword,
+                keyword_filter=keywords,
+            )
+            if self.keywords_input is not None
+            else None
+        )
+        try:
+            if self.rule_id is None:
+                if trigger is None:
+                    raise ValueError("A regra precisa ter ao menos uma palavra-chave.")
+                await guild.create_automod_rule(
+                    name=self.name_input.value,
+                    event_type=discord.AutoModRuleEventType.message_send,
+                    trigger=trigger,
+                    actions=[
+                        discord.AutoModRuleAction(
+                            type=discord.AutoModRuleActionType.block_message
+                        )
+                    ],
+                    enabled=enabled,
+                    reason=f"Criada pelo administrador {interaction.user}",
+                )
+                result = (
+                    f"Regra AutoMod criada e "
+                    f"{'ativada.' if enabled else 'desativada.'}"
+                )
+            else:
+                rules = await guild.fetch_automod_rules()
+                rule = next(
+                    (item for item in rules if item.id == self.rule_id),
+                    None,
+                )
+                if rule is None:
+                    return await interaction.response.send_message(
+                        "A regra selecionada não existe mais.",
+                        ephemeral=True,
+                    )
+                edit_kwargs: dict[str, object] = {
+                    "name": self.name_input.value,
+                    "enabled": enabled,
+                    "reason": f"Editada pelo administrador {interaction.user}",
+                }
+                if trigger is not None:
+                    trigger = discord.AutoModTrigger(
+                        type=discord.AutoModRuleTriggerType.keyword,
+                        keyword_filter=keywords,
+                        allow_list=rule.trigger.allow_list,
+                    )
+                    edit_kwargs["trigger"] = trigger
+                await rule.edit(
+                    **edit_kwargs,
+                )
+                result = (
+                    f"Regra AutoMod atualizada e "
+                    f"{'ativada.' if enabled else 'desativada.'}"
+                )
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "O Discord não permitiu alterar o AutoMod. Verifique as permissões do bot.",
+                ephemeral=True,
+            )
+        except discord.HTTPException as error:
+            return await interaction.response.send_message(
+                f"Não foi possível salvar a regra AutoMod: {error}",
+                ephemeral=True,
+            )
+        await interaction.response.send_message(result, ephemeral=True)
+
+
+class AdministratorConfirmationButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Confirmar", style=discord.ButtonStyle.danger, row=0)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdministratorConfirmationView = self.view
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            result = await view.execute(interaction)
+        except (
+            ValueError,
+            RuntimeError,
+            PermissionError,
+            discord.Forbidden,
+            discord.HTTPException,
+        ) as error:
+            return await interaction.followup.send(
+                f"A ação não foi concluída: {error}",
+                ephemeral=True,
+            )
+        await interaction.followup.send(result, ephemeral=True)
+
+
+class AdministratorCancelButton(discord.ui.Button):
+    def __init__(self, menu: "Menu", guild_id: int | None):
+        super().__init__(label="Cancelar", style=discord.ButtonStyle.secondary, row=0)
+        self.menu = menu
+        self.guild_id = guild_id
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = AdministratorToolsView(self.menu, self.guild_id)
+        await interaction.response.edit_message(
+            embeds=[],
+            view=components_v2(view.embed(), view=view),
+        )
+
+
+class AdministratorConfirmationView(ComponentsV2View):
+    def __init__(
+        self,
+        menu: "Menu",
+        guild_id: int | None,
+        action: str,
+        *,
+        member_ids: list[int] | None = None,
+        reason: str = "",
+        duration_seconds: int | None = None,
+        role_id: int | None = None,
+        automod_rule_id: int | None = None,
+    ):
+        super().__init__(timeout=180)
+        self.menu = menu
+        self.guild_id = guild_id
+        self.action = action
+        self.member_ids = member_ids or []
+        self.reason = reason
+        self.duration_seconds = duration_seconds
+        self.role_id = role_id
+        self.automod_rule_id = automod_rule_id
+        self.add_item(AdministratorConfirmationButton())
+        self.add_item(AdministratorCancelButton(menu, guild_id))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if not has_native_administrator(interaction):
+            await interaction.response.send_message(
+                "Esta ação exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def execute(self, interaction: discord.Interaction) -> str:
+        guild = interaction.guild
+        if guild is None or guild.id != self.guild_id:
+            raise ValueError("O servidor desta ação não está mais disponível.")
+        if self.action in {"ban", "ban_mass", "mute", "mute_mass"}:
+            admin = self.menu.bot.get_cog("Admin")
+            if admin is None:
+                raise RuntimeError("O serviço de administração não está disponível.")
+            if not isinstance(interaction.user, discord.Member):
+                raise ValueError("Não foi possível verificar o administrador.")
+            members: list[discord.Member] = []
+            for member_id in self.member_ids:
+                member = guild.get_member(member_id)
+                if member is None:
+                    member = await guild.fetch_member(member_id)
+                allowed, message = admin._can_act(interaction.user, member, guild)
+                if not allowed:
+                    raise ValueError(f"{member.mention}: {message}")
+                members.append(member)
+
+            successes: list[str] = []
+            failures: list[str] = []
+            for member in members:
+                try:
+                    if self.action in {"ban", "ban_mass"}:
+                        await member.ban(reason=self.reason)
+                        successes.append(member.mention)
+                    else:
+                        if self.duration_seconds is None:
+                            raise ValueError("A duração do silêncio não foi informada.")
+                        until = discord.utils.utcnow() + timedelta(
+                            seconds=self.duration_seconds
+                        )
+                        await member.timeout(until, reason=self.reason)
+                        successes.append(member.mention)
+                except (discord.Forbidden, discord.HTTPException) as error:
+                    failures.append(f"{member.mention}: {error}")
+            summary = f"Ação concluída para {len(successes)} de {len(members)} membro(s)."
+            if successes:
+                summary += "\nConcluída: " + ", ".join(successes)
+            if failures:
+                summary += "\nFalhas: " + "; ".join(failures)
+            return summary
+
+        bot_member = guild.me
+        if bot_member is None or not bot_member.guild_permissions.manage_roles:
+            if self.action == "role_delete":
+                raise PermissionError("O bot precisa da permissão Gerenciar cargos.")
+        if self.action == "role_delete":
+            role = guild.get_role(self.role_id or 0)
+            if role is None:
+                raise ValueError("O cargo selecionado não existe mais.")
+            if (
+                role.is_default()
+                or role.managed
+                or bot_member is None
+                or role >= bot_member.top_role
+            ):
+                raise ValueError(
+                    "O cargo não pode ser excluído: ele é gerenciado ou está acima "
+                    "do cargo mais alto do bot."
+                )
+            await role.delete(reason=f"Excluído pelo administrador {interaction.user}")
+            return "Cargo excluído."
+
+        if self.action == "automod_delete":
+            if bot_member is None or not bot_member.guild_permissions.manage_guild:
+                raise PermissionError(
+                    "O bot precisa da permissão Gerenciar servidor para alterar o AutoMod."
+                )
+            rules = await guild.fetch_automod_rules()
+            rule = next(
+                (item for item in rules if item.id == self.automod_rule_id),
+                None,
+            )
+            if rule is None:
+                raise ValueError("A regra AutoMod selecionada não existe mais.")
+            await rule.delete(
+                reason=f"Excluída pelo administrador {interaction.user}"
+            )
+            return "Regra AutoMod excluída."
+        raise ValueError("Ação administrativa desconhecida.")
 
 
 class Menu(commands.Cog):
@@ -3247,7 +4171,8 @@ class Menu(commands.Cog):
                 "• Dessincronizar um comando global\n"
                 "• Resetar as configurações de todos os servidores\n"
                 "• Sincronizar comandos globais\n"
-                "• Recarregar cogs sem reiniciar o bot\n"
+                "• Recarregar cogs já carregadas (não busca commits)\n"
+                "• Solicitar deploy do commit mais recente do GitHub no Render\n"
                 "• Alterar o status online/ausente/DND/invisível\n"
                 "• Sair de um servidor e apagar somente os dados dele\n"
                 "• Associar um cargo pessoal a uma pessoa"
@@ -3277,6 +4202,27 @@ class Menu(commands.Cog):
             return "Encerrando o bot."
         if action == "hot_reload":
             return await self.bot.hot_reload_cogs()
+        if action == "deploy_latest":
+            if not RENDER_DEPLOY_HOOK_URL:
+                raise RuntimeError(
+                    "Configure a variável RENDER_DEPLOY_HOOK_URL no serviço do Render."
+                )
+            timeout = aiohttp.ClientTimeout(total=20)
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.post(RENDER_DEPLOY_HOOK_URL) as response:
+                        if response.status < 200 or response.status >= 300:
+                            raise RuntimeError(
+                                f"O Render recusou o deploy (HTTP {response.status})."
+                            )
+            except aiohttp.ClientError as error:
+                raise RuntimeError(
+                    "Não foi possível solicitar o deploy ao Render."
+                ) from error
+            return (
+                "Deploy solicitado ao Render. O serviço buscará o commit mais "
+                "recente da branch configurada e reiniciará o bot ao concluir."
+            )
         if action in DEVELOPER_PRESENCE_STATUSES:
             label, status = DEVELOPER_PRESENCE_STATUSES[action]
             await self.bot.set_presence_status(status)
@@ -3379,6 +4325,54 @@ class Menu(commands.Cog):
             view=components_v2(
                 view.embed(interaction.guild),
                 view=view,
+            ),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="menu_admin",
+        description="Abre o menu administrativo do servidor",
+    )
+    @app_commands.guild_only()
+    @app_commands.checks.has_permissions(administrator=True)
+    async def administrator_menu_command(
+        self, interaction: discord.Interaction
+    ) -> None:
+        if not has_native_administrator(interaction):
+            return await interaction.response.send_message(
+                "Este menu exige a permissão Administrator nativa do Discord.",
+                ephemeral=True,
+            )
+        view = AdministratorToolsView(self, interaction.guild_id)
+        await interaction.response.send_message(
+            view=components_v2(view.embed(), view=view),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="menu_dev",
+        description="Abre o menu exclusivo do desenvolvedor",
+    )
+    @app_commands.guild_only()
+    async def developer_menu_command(
+        self, interaction: discord.Interaction
+    ) -> None:
+        if interaction.user.id != DEVELOPER_ID:
+            return await interaction.response.send_message(
+                "Este menu é exclusivo do desenvolvedor.",
+                ephemeral=True,
+            )
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Este menu só pode ser aberto dentro de um servidor.",
+                ephemeral=True,
+            )
+        view = DeveloperToolsView(self, interaction.guild.id)
+        await interaction.response.send_message(
+            view=components_v2(
+                self.restricted_embed(interaction.guild.id),
+                view=view,
+                hero_url=self.banner_url(),
             ),
             ephemeral=True,
         )
