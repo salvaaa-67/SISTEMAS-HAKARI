@@ -96,7 +96,7 @@ class AFK(commands.Cog):
         ]
 
         embed = discord.Embed(
-            title="⚠️ Usuário(s) AFK",
+            title="⚠️ Usuário AFK",
             description="\n\n".join(descriptions),
             color=discord.Color.orange()
         )
