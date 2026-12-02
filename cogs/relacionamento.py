@@ -1,12 +1,12 @@
 import logging
 
+import asyncpg
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from .components_v2 import (
     ComponentsV2View,
-    components_v2,
     hot_reload_interaction_check,
 )
 from .database import Pool, create_pool
@@ -15,11 +15,6 @@ log = logging.getLogger(__name__)
 
 
 class MarriageProposalView(ComponentsV2View):
-    MARRIAGE_IMAGE = (
-        "https://i.postimg.cc/tYQ3yBss/"
-        "Love-La-Bride-HD-Wallpaper-by-Takano-Yuki-1487582-Zerochan-Anime-Image-Board.jpg"
-    )
-
     def __init__(
         self,
         relationship: "Relationship",
@@ -49,8 +44,10 @@ class MarriageProposalView(ComponentsV2View):
         self.add_item(self.decline_button)
         self.set_message(
             content=(
-                f"💌 {recipient.mention}, {proposer.mention} está te pedindo em casamento!\n"
-                "Aceite ou recuse em até 2 minutos."
+                f"💌💕 Ei, {recipient.mention}! {proposer.mention} tem uma pergunta muito especial "
+                "pra você...\n\n"
+                "Você aceita construir uma vida juntinhos? 💍✨\n"
+                "Decida em até 2 minutos! 🥰"
             )
         )
 
@@ -59,7 +56,7 @@ class MarriageProposalView(ComponentsV2View):
             return False
         if interaction.user.id != self.recipient.id:
             await interaction.response.send_message(
-                "Este pedido só pode ser respondido pela pessoa convidada.",
+                "Esse pedido só pode ser respondido pela pessoa fofinha que recebeu o convite! 💌",
                 ephemeral=True,
             )
             return False
@@ -67,7 +64,7 @@ class MarriageProposalView(ComponentsV2View):
 
     async def on_timeout(self) -> None:
         self._disable_buttons()
-        self.set_message(content="⌛ O pedido de casamento expirou sem resposta.")
+        self.set_message(content="⌛💔 O pedido de casamento ficou esperando e acabou expirando...")
         if self.message is not None:
             try:
                 await self.message.edit(view=self)
@@ -89,27 +86,29 @@ class MarriageProposalView(ComponentsV2View):
             self.guild_id,
             self.proposer.id,
             self.recipient.id,
+            boosted=bool(
+                self.proposer.premium_since or self.recipient.premium_since
+            ),
         )
         self._disable_buttons()
         if result == "accepted" and married_at is not None:
             self.set_message(
                 content=(
-                    f"💞 {self.proposer.mention} e {self.recipient.mention} aceitaram "
-                    f"se casar! Desde <t:{married_at}:F> (<t:{married_at}:R>)."
-                ),
-                hero_url=self.MARRIAGE_IMAGE,
+                    f"💍💞 Era uma vez um \"sim\" muito fofo...\n"
+                    f"{self.proposer.mention} e {self.recipient.mention} estão casados! 🥰✨\n"
+                    f"Juntinhos desde <t:{married_at}:F> (<t:{married_at}:R>)."
+                )
             )
         elif result == "already_married" and married_at is not None:
             self.set_message(
                 content=(
-                    f"💍 {self.proposer.mention} e {self.recipient.mention} já estão "
-                    f"casados desde <t:{married_at}:F> (<t:{married_at}:R>)."
-                ),
-                hero_url=self.MARRIAGE_IMAGE,
+                    f"💍💞 Que fofura! {self.proposer.mention} e {self.recipient.mention} "
+                    f"já vivem esse amorzinho desde <t:{married_at}:F> (<t:{married_at}:R>). 🥰"
+                )
             )
         else:
             self.set_message(
-                content="Uma das pessoas já está casada. O pedido não foi aceito."
+                content="💔 Ai, parece que uma das pessoas já tem um amor registrado... O pedido não foi aceito."
             )
         await interaction.response.edit_message(view=self)
         self.stop()
@@ -117,29 +116,38 @@ class MarriageProposalView(ComponentsV2View):
     async def decline(self, interaction: discord.Interaction) -> None:
         self._disable_buttons()
         self.set_message(
-            content=f"💌 {self.recipient.mention} recusou o pedido de casamento."
+            content=f"💔 Poxa... {self.recipient.mention} recusou o pedido de casamento, mas respeitamos o coraçãozinho dela/e. 🌷"
         )
         await interaction.response.edit_message(view=self)
         self.stop()
 
 
 class Relationship(commands.Cog):
+    DAY_SECONDS = 24 * 60 * 60
+    INITIAL_POINTS = 25
+    BOOSTED_INITIAL_POINTS = 30
+
     AFFECTION_ACTIONS = {
         "abraço": (
             "deu um abraço apertado em",
-            "https://i.postimg.cc/JGVNmps0/Pin-on-Anime.gif",
+            "https://cdn.zanybot.cc/gifs_gif/hug/hug_9.gif",
+            2,
+            20 * 60,
+            15 * 60,
         ),
         "beijo": (
             "deu um beijo carinhoso em",
-            "https://i.postimg.cc/0bRYxVz6/yuri.gif",
+            "https://cdn.zanybot.cc/gifs_gif/kiss/kiss_10.gif",
+            3,
+            30 * 60,
+            25 * 60,
         ),
         "cafuné": (
             "fez um cafuné em",
-            "https://i.postimg.cc/4m6z3pcs/Head-pat.gif",
-        ),
-        "carinho": (
-            "fez carinho em",
-            "https://i.postimg.cc/4m6z3pcs/Head-pat.gif",
+            "https://cdn.zanybot.cc/gifs_gif/pat/pat_13.gif",
+            1,
+            10 * 60,
+            5 * 60,
         ),
     }
 
@@ -156,8 +164,34 @@ class Relationship(commands.Cog):
                 user_id BIGINT NOT NULL,
                 partner_id BIGINT NOT NULL,
                 married_at BIGINT NOT NULL,
+                points INTEGER NOT NULL DEFAULT 25,
+                last_decay_at BIGINT NOT NULL
+                    DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT),
+                recovery_until BIGINT,
+                recovery_used BOOLEAN NOT NULL DEFAULT FALSE,
                 PRIMARY KEY (guild_id, user_id),
                 UNIQUE (guild_id, partner_id)
+            )
+            """
+        )
+        await self.pool.execute(
+            """
+            ALTER TABLE hakari_marriages
+            ADD COLUMN IF NOT EXISTS points INTEGER NOT NULL DEFAULT 25,
+            ADD COLUMN IF NOT EXISTS last_decay_at BIGINT NOT NULL
+                DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT),
+            ADD COLUMN IF NOT EXISTS recovery_until BIGINT,
+            ADD COLUMN IF NOT EXISTS recovery_used BOOLEAN NOT NULL DEFAULT FALSE
+            """
+        )
+        await self.pool.execute(
+            """
+            CREATE TABLE IF NOT EXISTS relationship_action_cooldowns (
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                action TEXT NOT NULL,
+                cooldown_until BIGINT NOT NULL,
+                PRIMARY KEY (guild_id, user_id, action)
             )
             """
         )
@@ -167,14 +201,26 @@ class Relationship(commands.Cog):
         guild_id: int,
         proposer_id: int,
         recipient_id: int,
+        *,
+        boosted: bool,
     ) -> tuple[str, int | None]:
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         married_at = int(discord.utils.utcnow().timestamp())
+        points = (
+            self.BOOSTED_INITIAL_POINTS if boosted else self.INITIAL_POINTS
+        )
         async with self.pool.acquire() as connection:
             async with connection.transaction():
+                await self._refresh_user_marriages(
+                    connection,
+                    guild_id,
+                    proposer_id,
+                    recipient_id,
+                    married_at,
+                )
                 existing = await connection.fetchrow(
-                    "SELECT user_id, partner_id, married_at FROM hakari_marriages "
+                    "SELECT user_id, partner_id, married_at, points FROM hakari_marriages "
                     "WHERE guild_id = $1 AND "
                     "(user_id = $2 OR partner_id = $2 OR user_id = $3 OR partner_id = $3)",
                     guild_id,
@@ -190,28 +236,125 @@ class Relationship(commands.Cog):
                     return "unavailable", None
                 await connection.execute(
                     "INSERT INTO hakari_marriages "
-                    "(guild_id, user_id, partner_id, married_at) VALUES ($1, $2, $3, $4)",
+                    "(guild_id, user_id, partner_id, married_at, points, last_decay_at) "
+                    "VALUES ($1, $2, $3, $4, $5, $4)",
                     guild_id,
                     proposer_id,
                     recipient_id,
                     married_at,
+                    points,
                 )
         return "accepted", married_at
+
+    async def _refresh_user_marriages(
+        self,
+        connection: asyncpg.Connection,
+        guild_id: int,
+        first_user_id: int,
+        second_user_id: int,
+        now: int,
+    ) -> None:
+        marriages = await connection.fetch(
+            "SELECT guild_id, user_id, partner_id, points, last_decay_at, "
+            "recovery_until, recovery_used FROM hakari_marriages "
+            "WHERE guild_id = $1 AND "
+            "(user_id = $2 OR partner_id = $2 OR user_id = $3 OR partner_id = $3) "
+            "FOR UPDATE",
+            guild_id,
+            first_user_id,
+            second_user_id,
+        )
+        for marriage in marriages:
+            await self._refresh_marriage(connection, marriage, now)
+
+    async def _refresh_marriage(
+        self,
+        connection: asyncpg.Connection,
+        marriage: asyncpg.Record,
+        now: int,
+    ) -> tuple[bool, int, int | None, bool]:
+        points = int(marriage["points"])
+        last_decay_at = int(marriage["last_decay_at"])
+        recovery_until = (
+            int(marriage["recovery_until"])
+            if marriage["recovery_until"] is not None
+            else None
+        )
+        recovery_used = bool(marriage["recovery_used"])
+        elapsed_days = max(0, (now - last_decay_at) // self.DAY_SECONDS)
+
+        if points > 0 and elapsed_days:
+            decayed_days = min(points, elapsed_days)
+            points -= decayed_days
+            last_decay_at += decayed_days * self.DAY_SECONDS
+            if points == 0:
+                if recovery_used:
+                    await self._end_marriage(connection, marriage)
+                    return False, 0, None, recovery_used
+                recovery_until = last_decay_at + self.DAY_SECONDS
+
+        if points == 0:
+            if recovery_used or (
+                recovery_until is not None and now >= recovery_until
+            ):
+                await self._end_marriage(connection, marriage)
+                return False, 0, recovery_until, recovery_used
+            if recovery_until is None:
+                recovery_until = last_decay_at + self.DAY_SECONDS
+
+        await connection.execute(
+            "UPDATE hakari_marriages SET points = $3, last_decay_at = $4, "
+            "recovery_until = $5 WHERE guild_id = $1 AND user_id = $2",
+            marriage["guild_id"],
+            marriage["user_id"],
+            points,
+            last_decay_at,
+            recovery_until,
+        )
+        return True, points, recovery_until, recovery_used
+
+    async def _end_marriage(
+        self,
+        connection: asyncpg.Connection,
+        marriage: asyncpg.Record,
+    ) -> None:
+        await connection.execute(
+            "DELETE FROM relationship_action_cooldowns "
+            "WHERE guild_id = $1 AND user_id IN ($2, $3)",
+            marriage["guild_id"],
+            marriage["user_id"],
+            marriage["partner_id"],
+        )
+        await connection.execute(
+            "DELETE FROM hakari_marriages WHERE guild_id = $1 AND user_id = $2",
+            marriage["guild_id"],
+            marriage["user_id"],
+        )
 
     @commands.hybrid_command(name="casar", description="Casa com alguém do servidor")
     @app_commands.guild_only()
     async def casar(self, ctx: commands.Context, member: discord.Member) -> None:
         guild = ctx.guild
         if guild is None or not isinstance(ctx.author, discord.Member):
-            return await ctx.send("Este comando só pode ser usado em um servidor.")
+            return await ctx.send("💌 Esse pedido só pode acontecer dentro de um servidor fofo!")
         if member.id == ctx.author.id:
-            return await ctx.send("Você não pode se casar consigo mesmo.")
+            return await ctx.send("🥲 Você já é a pessoa mais especial da sua vida, mas precisa escolher outra pessoa para casar!")
         if member.bot or ctx.author.bot:
-            return await ctx.send("Contas de bot não podem se casar.")
+            return await ctx.send("🤖💔 Contas de bot não podem entrar nesse romance!")
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
+        now = int(discord.utils.utcnow().timestamp())
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await self._refresh_user_marriages(
+                    connection,
+                    guild.id,
+                    ctx.author.id,
+                    member.id,
+                    now,
+                )
         existing = await self.pool.fetchrow(
-            "SELECT user_id, partner_id, married_at FROM hakari_marriages "
+            "SELECT user_id, partner_id, married_at, points FROM hakari_marriages "
             "WHERE guild_id = $1 AND "
             "(user_id = $2 OR partner_id = $2 OR user_id = $3 OR partner_id = $3)",
             guild.id,
@@ -223,19 +366,14 @@ class Relationship(commands.Cog):
             existing["partner_id"],
         } != {ctx.author.id, member.id}:
             return await ctx.send(
-                "Uma das pessoas já está casada. Use `,divorciar` antes de iniciar outro casamento."
+                "💔 Parece que uma dessas pessoas já tem um amor registrado! Use `,divorciar` antes de começar outro romance."
             )
         if existing is not None:
             already_married_at = int(existing["married_at"])
-            embed = discord.Embed(
-                title="Casamento",
-                description=(
-                    f"💍 {ctx.author.mention} e {member.mention} já estão casados "
-                    f"desde <t:{already_married_at}:F> (<t:{already_married_at}:R>)."
-                ),
-                color=discord.Color.magenta(),
+            return await ctx.send(
+                f"💍💞 Que fofura! {ctx.author.mention} e {member.mention} já estão casados "
+                f"desde <t:{already_married_at}:F> (<t:{already_married_at}:R>). 🥰"
             )
-            return await ctx.send(view=components_v2(embed))
         proposal = MarriageProposalView(self, guild.id, ctx.author, member)
         proposal.message = await ctx.send(view=proposal)
 
@@ -253,7 +391,6 @@ class Relationship(commands.Cog):
             app_commands.Choice(name="Abraço", value="abraço"),
             app_commands.Choice(name="Beijo", value="beijo"),
             app_commands.Choice(name="Cafuné", value="cafuné"),
-            app_commands.Choice(name="Carinho", value="carinho"),
         ]
     )
     async def acao(
@@ -264,33 +401,189 @@ class Relationship(commands.Cog):
     ) -> None:
         guild = ctx.guild
         if guild is None:
-            return await ctx.send("Este comando só pode ser usado em um servidor.")
+            return await ctx.send("💕 Esses gestos fofos só podem acontecer em um servidor!")
         if member.id == ctx.author.id:
-            return await ctx.send("Escolha outra pessoa para fazer esse gesto.")
+            return await ctx.send("🥺 Escolha outra pessoa para compartilhar esse momentinho fofo!")
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         if action not in self.AFFECTION_ACTIONS:
-            return await ctx.send("Escolha uma das ações carinhosas disponíveis.")
-        marriage = await self.pool.fetchrow(
-            "SELECT user_id, partner_id FROM hakari_marriages "
-            "WHERE guild_id = $1 AND "
-            "((user_id = $2 AND partner_id = $3) OR (user_id = $3 AND partner_id = $2))",
-            guild.id,
-            ctx.author.id,
-            member.id,
-        )
-        if marriage is None:
             return await ctx.send(
-                "Vocês precisam estar casados um com o outro para usar essa ação."
+                "🌸 Escolha uma ação carinhosa disponível: abraço, beijo ou cafuné."
             )
-        action_text, image_url = self.AFFECTION_ACTIONS[action]
-        embed = discord.Embed(
-            title="Um momento fofo 💕",
-            description=f"{ctx.author.mention} {action_text} {member.mention}!",
-            color=discord.Color.magenta(),
+
+        now = int(discord.utils.utcnow().timestamp())
+        action_text, image_url, points_gain, cooldown, boosted_cooldown = (
+            self.AFFECTION_ACTIONS[action]
         )
-        embed.set_image(url=image_url)
-        await ctx.send(view=components_v2(embed))
+        is_boosting = (
+            (
+                isinstance(ctx.author, discord.Member)
+                and ctx.author.premium_since is not None
+            )
+            or member.premium_since is not None
+        )
+        cooldown = boosted_cooldown if is_boosting else cooldown
+        cooldown_until: int | None = None
+        points_after: int | None = None
+        recovered = False
+
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                marriage = await connection.fetchrow(
+                    "SELECT guild_id, user_id, partner_id, married_at, points, "
+                    "last_decay_at, recovery_until, recovery_used "
+                    "FROM hakari_marriages WHERE guild_id = $1 AND "
+                    "((user_id = $2 AND partner_id = $3) OR "
+                    "(user_id = $3 AND partner_id = $2)) FOR UPDATE",
+                    guild.id,
+                    ctx.author.id,
+                    member.id,
+                )
+                if marriage is not None:
+                    active, points, _, recovery_used = (
+                        await self._refresh_marriage(connection, marriage, now)
+                    )
+                    if active:
+                        cooldown_row = await connection.fetchrow(
+                            "SELECT cooldown_until FROM relationship_action_cooldowns "
+                            "WHERE guild_id = $1 AND user_id = $2 AND action = $3 "
+                            "FOR UPDATE",
+                            guild.id,
+                            ctx.author.id,
+                            action,
+                        )
+                        if (
+                            cooldown_row is not None
+                            and int(cooldown_row["cooldown_until"]) > now
+                        ):
+                            cooldown_until = int(cooldown_row["cooldown_until"])
+                        else:
+                            cooldown_until = None
+                            await connection.execute(
+                                "INSERT INTO relationship_action_cooldowns "
+                                "(guild_id, user_id, action, cooldown_until) "
+                                "VALUES ($1, $2, $3, $4) "
+                                "ON CONFLICT (guild_id, user_id, action) "
+                                "DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until",
+                                guild.id,
+                                ctx.author.id,
+                                action,
+                                now + cooldown,
+                            )
+                            recovered = points == 0 and not recovery_used
+                            points_after = points + points_gain
+                            await connection.execute(
+                                "UPDATE hakari_marriages SET points = $3, "
+                                "recovery_until = NULL, recovery_used = $4 "
+                                "WHERE guild_id = $1 AND user_id = $2",
+                                guild.id,
+                                marriage["user_id"],
+                                points_after,
+                                recovery_used or recovered,
+                            )
+
+        if marriage is None or points_after is None and cooldown_until is None:
+            return await ctx.send(
+                "💔 Vocês precisam estar casados um com o outro para fazer esse gestinho!"
+            )
+        if cooldown_until is not None:
+            return await ctx.send(
+                f"⏳ Você já usou **{action}** há pouquinho! Pode usar de novo "
+                f"<t:{cooldown_until}:R>. 💕"
+            )
+        recovery_message = (
+            " A única chance de recuperação foi usada; cuidem bem desse amor! 💖"
+            if recovered
+            else ""
+        )
+        await ctx.send(
+            f"💕 {ctx.author.mention} {action_text} {member.mention} bem fofinho(a)! "
+            f"🥰✨ **+{points_gain} pontos** (agora: **{points_after}**).{recovery_message}\n\n"
+            f"-# [GIF]({image_url})"
+        )
+
+    @commands.hybrid_command(
+        name="gcasamento",
+        description="Mostra os pontos e cooldowns do seu casamento",
+    )
+    @app_commands.guild_only()
+    async def gcasamento(self, ctx: commands.Context) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return await ctx.send("💌 As informações do casamento só aparecem em um servidor!")
+        if self.pool is None:
+            raise RuntimeError("O armazenamento de casamentos não está disponível.")
+
+        now = int(discord.utils.utcnow().timestamp())
+        marriage_info: tuple[int, int, int, int | None] | None = None
+        cooldowns: dict[str, int] = {}
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                marriage = await connection.fetchrow(
+                    "SELECT guild_id, user_id, partner_id, married_at, points, "
+                    "last_decay_at, recovery_until, recovery_used "
+                    "FROM hakari_marriages WHERE guild_id = $1 AND "
+                    "(user_id = $2 OR partner_id = $2) FOR UPDATE",
+                    guild.id,
+                    ctx.author.id,
+                )
+                if marriage is not None:
+                    active, points, recovery_until, _ = await self._refresh_marriage(
+                        connection,
+                        marriage,
+                        now,
+                    )
+                    if active:
+                        marriage_info = (
+                            int(
+                                marriage["partner_id"]
+                                if marriage["user_id"] == ctx.author.id
+                                else marriage["user_id"]
+                            ),
+                            points,
+                            int(marriage["last_decay_at"]),
+                            recovery_until,
+                        )
+                        rows = await connection.fetch(
+                            "SELECT action, cooldown_until "
+                            "FROM relationship_action_cooldowns "
+                            "WHERE guild_id = $1 AND user_id = $2 AND cooldown_until > $3",
+                            guild.id,
+                            ctx.author.id,
+                            now,
+                        )
+                        cooldowns = {
+                            str(row["action"]): int(row["cooldown_until"])
+                            for row in rows
+                        }
+
+        if marriage_info is None:
+            return await ctx.send("🌸 Você não tem um casamento ativo neste servidor.")
+
+        partner_id, points, last_decay_at, recovery_until = marriage_info
+        if points == 0 and recovery_until is not None:
+            point_status = (
+                f"💔 **Pontos:** 0\n"
+                f"🛟 Ainda há uma chance de recuperar com uma ação de carinho até "
+                f"<t:{recovery_until}:R>."
+            )
+        else:
+            point_status = (
+                f"💖 **Pontos:** {points}\n"
+                f"⏳ Próxima perda de 1 ponto: <t:{last_decay_at + self.DAY_SECONDS}:R>."
+            )
+        action_names = {"abraço": "Abraço", "beijo": "Beijo", "cafuné": "Cafuné"}
+        cooldown_status = "\n".join(
+            f"• **{name}:** disponível agora 🌟"
+            if action not in cooldowns
+            else f"• **{name}:** disponível <t:{cooldowns[action]}:R> ⏳"
+            for action, name in action_names.items()
+        )
+        await ctx.send(
+            f"💍 **Casamento de {ctx.author.mention} e <@{partner_id}>**\n"
+            f"{point_status}\n\n"
+            f"🌷 **Cooldowns das suas ações:**\n{cooldown_status}"
+        )
 
     @commands.hybrid_command(
         name="divorciar", description="Encerra seu casamento registrado"
@@ -299,7 +592,7 @@ class Relationship(commands.Cog):
     async def divorciar(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            return await ctx.send("Este comando só pode ser usado em um servidor.")
+            return await ctx.send("🌷 Esse registro só pode ser encerrado dentro de um servidor.")
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         marriage = await self.pool.fetchrow(
@@ -309,23 +602,30 @@ class Relationship(commands.Cog):
             ctx.author.id,
         )
         if marriage is None:
-            return await ctx.send("Você não tem um casamento registrado neste servidor.")
-        await self.pool.execute(
-            "DELETE FROM hakari_marriages WHERE guild_id = $1 AND user_id = $2",
-            guild.id,
-            marriage["user_id"],
-        )
+            return await ctx.send("🌸 Você não tem um casamento registrado neste servidor.")
         partner_id = (
             marriage["partner_id"]
             if marriage["user_id"] == ctx.author.id
             else marriage["user_id"]
         )
-        embed = discord.Embed(
-            title="Divórcio registrado",
-            description=f"O casamento com <@{partner_id}> foi encerrado.",
-            color=discord.Color.dark_grey(),
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "DELETE FROM relationship_action_cooldowns "
+                    "WHERE guild_id = $1 AND user_id IN ($2, $3)",
+                    guild.id,
+                    marriage["user_id"],
+                    partner_id,
+                )
+                await connection.execute(
+                    "DELETE FROM hakari_marriages WHERE guild_id = $1 AND user_id = $2",
+                    guild.id,
+                    marriage["user_id"],
+                )
+        await ctx.send(
+            f"💔 O casamento com <@{partner_id}> foi encerrado. "
+            "Que novos caminhos tragam paz e carinho para vocês! 🌷"
         )
-        await ctx.send(view=components_v2(embed))
 
 
 async def setup(bot: commands.Bot) -> None:
