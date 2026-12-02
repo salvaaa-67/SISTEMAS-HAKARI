@@ -4402,7 +4402,7 @@ class Menu(commands.Cog):
         )
         embed.add_field(
             name="Repositório GitHub",
-            value=f"[{self.github_repository_url}]({self.github_repository_url})",
+            value=f"{self.github_repository_url}",
             inline=False,
         )
         embed.set_footer(text="Atualização automática a cada 10 segundos")
@@ -4457,8 +4457,7 @@ class Menu(commands.Cog):
         embed = discord.Embed(
             title="Cogs e comandos",
             description=(
-                "Cogs presentes em `bot.cogs` e comandos registrados na árvore "
-                "slash ou no processador de prefixo."
+                "TODOS os comandos e cogs carregados agora mesmo. Essa lista deve estar um pouco grande... né? ☠️"
             ),
             color=discord.Color.blurple(),
         )
@@ -4483,9 +4482,6 @@ class Menu(commands.Cog):
             title="Ações do desenvolvedor",
             description=(
                 "Escolha um botão para continuar. Ações destrutivas pedem confirmação. "
-                "**Atualizar código e reiniciar** solicita ao Render o deploy do commit "
-                "mais recente; **Sair de um servidor** abre um formulário para informar "
-                "o nome exato ou o ID."
             ),
             color=discord.Color.red(),
         )
@@ -4498,7 +4494,7 @@ class Menu(commands.Cog):
         target_guild_id: int | None = None,
     ) -> str:
         if actor_id != DEVELOPER_ID:
-            raise PermissionError("**ACESSO NEGADO: ÁREA EXCLUSIVA DO DESENVOLVEDOR.**")
+            raise PermissionError(f"**ACESSO NEGADO**: APENAS o {DEVELOPER_ID} pode acessar este comando.")
         if action == "shutdown":
             return "Encerrando o bot."
         if action == "hot_reload":
