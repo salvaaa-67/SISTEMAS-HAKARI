@@ -2167,7 +2167,7 @@ class ConfirmDeveloperActionButton(discord.ui.Button):
                 ephemeral=True,
             )
         view.executing = True
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
         try:
             result = await view.menu.execute_restricted_action(
                 interaction.user.id,
@@ -2184,11 +2184,12 @@ class ConfirmDeveloperActionButton(discord.ui.Button):
         view.completed = True
         for item in view.children:
             item.disabled = True
-        if interaction.message is not None:
-            try:
-                await interaction.message.edit(view=view)
-            except discord.HTTPException as error:
-                result += f"\nA ação foi executada, mas não consegui desativar os botões: {error}"
+        try:
+            await interaction.edit_original_response(view=view)
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as error:
+            result += f"\nA ação foi executada, mas não consegui desativar os botões: {error}"
         await interaction.followup.send(result, ephemeral=True)
         if view.action == "shutdown":
             await view.menu.bot.close()
