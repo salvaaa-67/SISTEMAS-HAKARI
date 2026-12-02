@@ -44,10 +44,10 @@ class MarriageProposalView(ComponentsV2View):
         self.add_item(self.decline_button)
         self.set_message(
             content=(
-                f"💌💕 Ei, {recipient.mention}! {proposer.mention} tem uma pergunta muito especial "
-                "pra você...\n\n"
-                "Você aceita construir uma vida juntinhos? 💍✨\n"
-                "Decida em até 2 minutos! 🥰"
+                f"{recipient.mention}! {proposer.mention} deseja se casar com "
+                "você.\n\n"
+                "Você aceita construir uma vida juntos?\n"
+                "Decida em até 2 minutos!"
             )
         )
 
@@ -64,7 +64,7 @@ class MarriageProposalView(ComponentsV2View):
 
     async def on_timeout(self) -> None:
         self._disable_buttons()
-        self.set_message(content="⌛💔 O pedido de casamento ficou esperando e acabou expirando...")
+        self.set_message(content="O pedido ficou esperando, esperando, esperando... e expirou.")
         if self.message is not None:
             try:
                 await self.message.edit(view=self)
@@ -94,21 +94,21 @@ class MarriageProposalView(ComponentsV2View):
         if result == "accepted" and married_at is not None:
             self.set_message(
                 content=(
-                    f"💍💞 Era uma vez um \"sim\" muito fofo...\n"
-                    f"{self.proposer.mention} e {self.recipient.mention} estão casados! 🥰✨\n"
-                    f"Juntinhos desde <t:{married_at}:F> (<t:{married_at}:R>)."
+                    f"Felicidades ao novo casal!\n"
+                    f"{self.proposer.mention} e {self.recipient.mention} agora estão casados!\n"
+                    f"Casados desde <t:{married_at}:F> (<t:{married_at}:R>)."
                 )
             )
         elif result == "already_married" and married_at is not None:
             self.set_message(
                 content=(
-                    f"💍💞 Que fofura! {self.proposer.mention} e {self.recipient.mention} "
-                    f"já vivem esse amorzinho desde <t:{married_at}:F> (<t:{married_at}:R>). 🥰"
+                    f"Fofos! {self.proposer.mention} e {self.recipient.mention} "
+                    f"já vivem esse amorzinho desde <t:{married_at}:F> (<t:{married_at}:R>)."
                 )
             )
         else:
             self.set_message(
-                content="💔 Ai, parece que uma das pessoas já tem um amor registrado... O pedido não foi aceito."
+                content="Que isso cara, tá sendo talarico? Essa pessoa já é casada."
             )
         await interaction.response.edit_message(view=self)
         self.stop()
@@ -116,7 +116,7 @@ class MarriageProposalView(ComponentsV2View):
     async def decline(self, interaction: discord.Interaction) -> None:
         self._disable_buttons()
         self.set_message(
-            content=f"💔 Poxa... {self.recipient.mention} recusou o pedido de casamento, mas respeitamos o coraçãozinho dela/e. 🌷"
+            content=f"Caramba, que mancada... {self.recipient.mention} recusou o pedido de casamento."
         )
         await interaction.response.edit_message(view=self)
         self.stop()
@@ -336,11 +336,11 @@ class Relationship(commands.Cog):
     async def casar(self, ctx: commands.Context, member: discord.Member) -> None:
         guild = ctx.guild
         if guild is None or not isinstance(ctx.author, discord.Member):
-            return await ctx.send("💌 Esse pedido só pode acontecer dentro de um servidor fofo!")
+            return await ctx.send("Esse pedido só pode acontecer dentro de um servidor.")
         if member.id == ctx.author.id:
-            return await ctx.send("🥲 Você já é a pessoa mais especial da sua vida, mas precisa escolher outra pessoa para casar!")
+            return await ctx.send("Você já é a pessoa mais especial da sua vida, mas precisa escolher outra pessoa para casar.")
         if member.bot or ctx.author.bot:
-            return await ctx.send("🤖💔 Contas de bot não podem entrar nesse romance!")
+            return await ctx.send("Contas de bot não podem entrar nesse romance.")
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         now = int(discord.utils.utcnow().timestamp())
@@ -366,13 +366,13 @@ class Relationship(commands.Cog):
             existing["partner_id"],
         } != {ctx.author.id, member.id}:
             return await ctx.send(
-                "💔 Parece que uma dessas pessoas já tem um amor registrado! Use `,divorciar` antes de começar outro romance."
+                "Ô caramba, tu já tá casado idiota. Use ,divorciar para encerrar o seu casamento e começar um romance com outra pessoa."
             )
         if existing is not None:
             already_married_at = int(existing["married_at"])
             return await ctx.send(
-                f"💍💞 Que fofura! {ctx.author.mention} e {member.mention} já estão casados "
-                f"desde <t:{already_married_at}:F> (<t:{already_married_at}:R>). 🥰"
+                f"Fofura! {ctx.author.mention} e {member.mention} já estão casados "
+                f"desde <t:{already_married_at}:F> (<t:{already_married_at}:R>)."
             )
         proposal = MarriageProposalView(self, guild.id, ctx.author, member)
         proposal.message = await ctx.send(view=proposal)
@@ -401,14 +401,14 @@ class Relationship(commands.Cog):
     ) -> None:
         guild = ctx.guild
         if guild is None:
-            return await ctx.send("💕 Esses gestos fofos só podem acontecer em um servidor!")
+            return await ctx.send("Ô seu idiota, tá usando comando na minha dm porque? esse comando só pode ser usado em um servidor.")
         if member.id == ctx.author.id:
-            return await ctx.send("🥺 Escolha outra pessoa para compartilhar esse momentinho fofo!")
+            return await ctx.send("Meh... esse não, escolhe outra pessoa para essa ação.")
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         if action not in self.AFFECTION_ACTIONS:
             return await ctx.send(
-                "🌸 Escolha uma ação carinhosa disponível: abraço, beijo ou cafuné."
+                "Escolha uma ação carinhosa disponível: abraço, beijo ou cafuné."
             )
 
         now = int(discord.utils.utcnow().timestamp())
@@ -484,21 +484,21 @@ class Relationship(commands.Cog):
 
         if marriage is None or points_after is None and cooldown_until is None:
             return await ctx.send(
-                "💔 Vocês precisam estar casados um com o outro para fazer esse gestinho!"
+                "Vocês precisam estar casados para usar esta ação."
             )
         if cooldown_until is not None:
             return await ctx.send(
-                f"⏳ Você já usou **{action}** há pouquinho! Pode usar de novo "
-                f"<t:{cooldown_until}:R>. 💕"
+                f"A vida não é um morango irmão. Você deu um **{action}** agora a pouco. Use isso de novo "
+                f"<t:{cooldown_until}:R>."
             )
         recovery_message = (
-            " A única chance de recuperação foi usada; cuidem bem desse amor! 💖"
+            " Coé cara, quase que acabou o casamento de vocês KKKKKKKKK, por sorte alguém usou uma ação e ele foi recuperado."
             if recovered
             else ""
         )
         await ctx.send(
-            f"💕 {ctx.author.mention} {action_text} {member.mention} bem fofinho(a)! "
-            f"🥰✨ **+{points_gain} pontos** (agora: **{points_after}**).{recovery_message}\n\n"
+            f"{ctx.author.mention} {action_text} {member.mention} com vontade! "
+            f" ganharam **+{points_gain} pontos** (agora: **{points_after}**).{recovery_message}\n"
             f"-# [GIF]({image_url})"
         )
 
@@ -510,7 +510,7 @@ class Relationship(commands.Cog):
     async def gcasamento(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            return await ctx.send("💌 As informações do casamento só aparecem em um servidor!")
+            return await ctx.send("PARA DE USAR COMANDO NA MINHA DM E USA COMANDO EM UM SERVIDOR DESGRAÇA")
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
 
@@ -558,31 +558,31 @@ class Relationship(commands.Cog):
                         }
 
         if marriage_info is None:
-            return await ctx.send("🌸 Você não tem um casamento ativo neste servidor.")
+            return await ctx.send("Você não tem um casamento ativo neste servidor.")
 
         partner_id, points, last_decay_at, recovery_until = marriage_info
         if points == 0 and recovery_until is not None:
             point_status = (
-                f"💔 **Pontos:** 0\n"
-                f"🛟 Ainda há uma chance de recuperar com uma ação de carinho até "
+                f"**Pontos:** 0\n"
+                f"Ainda há uma chance de recuperar com uma ação de carinho até "
                 f"<t:{recovery_until}:R>."
             )
         else:
             point_status = (
-                f"💖 **Pontos:** {points}\n"
-                f"⏳ Próxima perda de 1 ponto: <t:{last_decay_at + self.DAY_SECONDS}:R>."
+                f"**Pontos:** {points}\n"
+                f"Próxima perda de 1 ponto: <t:{last_decay_at + self.DAY_SECONDS}:R>."
             )
         action_names = {"abraço": "Abraço", "beijo": "Beijo", "cafuné": "Cafuné"}
         cooldown_status = "\n".join(
-            f"• **{name}:** disponível agora 🌟"
+            f"• **{name}:** disponível agora."
             if action not in cooldowns
-            else f"• **{name}:** disponível <t:{cooldowns[action]}:R> ⏳"
+            else f"• **{name}:** disponível <t:{cooldowns[action]}:R>"
             for action, name in action_names.items()
         )
         await ctx.send(
-            f"💍 **Casamento de {ctx.author.mention} e <@{partner_id}>**\n"
+            f"**Casamento de {ctx.author.mention} e <@{partner_id}>**\n"
             f"{point_status}\n\n"
-            f"🌷 **Cooldowns das suas ações:**\n{cooldown_status}"
+            f"**Cooldowns das suas ações:**\n{cooldown_status}"
         )
 
     @commands.hybrid_command(
@@ -592,7 +592,7 @@ class Relationship(commands.Cog):
     async def divorciar(self, ctx: commands.Context) -> None:
         guild = ctx.guild
         if guild is None:
-            return await ctx.send("🌷 Esse registro só pode ser encerrado dentro de um servidor.")
+            return await ctx.send("Esse registro só pode ser encerrado dentro de um servidor.")
         if self.pool is None:
             raise RuntimeError("O armazenamento de casamentos não está disponível.")
         marriage = await self.pool.fetchrow(
@@ -602,7 +602,7 @@ class Relationship(commands.Cog):
             ctx.author.id,
         )
         if marriage is None:
-            return await ctx.send("🌸 Você não tem um casamento registrado neste servidor.")
+            return await ctx.send("Você não tem um casamento registrado neste servidor.")
         partner_id = (
             marriage["partner_id"]
             if marriage["user_id"] == ctx.author.id
@@ -623,8 +623,8 @@ class Relationship(commands.Cog):
                     marriage["user_id"],
                 )
         await ctx.send(
-            f"💔 O casamento com <@{partner_id}> foi encerrado. "
-            "Que novos caminhos tragam paz e carinho para vocês! 🌷"
+            f"O casamento com <@{partner_id}> foi encerrado. "
+            "Que novos caminhos tragam paz e carinho para vocês!"
         )
 
 
