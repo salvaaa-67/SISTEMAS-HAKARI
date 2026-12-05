@@ -90,6 +90,7 @@ class HakariBot(commands.Bot):
         self.hot_reload_in_progress = False
         self.started_at = time.monotonic()
         self.presence_status = discord.Status.idle
+        self.restart_requested = False
         self.process = psutil.Process(os.getpid())
         self.process.cpu_percent(interval=None)
         self.process_cpu_percent = 0.0
@@ -327,6 +328,9 @@ class HakariBot(commands.Bot):
         )
 
     def status_activity(self) -> discord.CustomActivity:
+        if self.restart_requested:
+            return discord.CustomActivity(name="Reiniciando...")
+
         cog_files = (
             file
             for file in COGS_DIR.iterdir()
@@ -341,6 +345,14 @@ class HakariBot(commands.Bot):
             f"Feito em Python por {OWNER_HAKARI}",
         ]
         return discord.CustomActivity(name=random.choice(status_messages))
+
+    async def set_restarting_presence(self) -> None:
+        self.restart_requested = True
+        self.presence_status = discord.Status.dnd
+        await self.change_presence(
+            status=self.presence_status,
+            activity=self.status_activity(),
+        )
 
     async def sync_slash_commands(self) -> None:
         try:
@@ -554,6 +566,10 @@ async def on_ready() -> None:
     print("=" * 60, flush=True)
 
     if not trocar_status.is_running():
+        await bot.change_presence(
+            status=bot.presence_status,
+            activity=bot.status_activity(),
+        )
         trocar_status.start()
         print("🔄 Sistema de status iniciado.", flush=True)
 

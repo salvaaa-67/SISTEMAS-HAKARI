@@ -4898,6 +4898,7 @@ class Menu(commands.Cog):
                             raise RuntimeError(
                                 f"O Render recusou o deploy (HTTP {response.status})."
                             )
+                await self.bot.set_restarting_presence()
             except aiohttp.ClientError as error:
                 raise RuntimeError(
                     "Não foi possível solicitar o deploy ao Render."
