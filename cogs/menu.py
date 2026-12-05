@@ -4733,15 +4733,6 @@ class Menu(commands.Cog):
             embed.set_thumbnail(url=guild.icon.url)
         return embed
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.guild_id is None or not self.can_access(interaction.user.id, interaction.guild_id):
-            await interaction.response.send_message(
-                MENU_ACCESS_DENIED,
-                ephemeral=True,
-            )
-            return False
-        return True
-
     def developer_monitoring_embed(self) -> discord.Embed:
         latency_ms = self.bot.latency * 1000
         latency = (
