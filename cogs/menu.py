@@ -30,7 +30,11 @@ from .quotes import (
     fetch_quote_font,
     quote_style_with_defaults,
 )
-from .ticket import ticket_config_defaults, validate_ticket_config
+from .ticket import (
+    DEFAULT_TICKET_CHANNEL_NAME,
+    ticket_config_defaults,
+    validate_ticket_config,
+)
 
 
 DEVELOPER_ID = 1527458278106202245
@@ -233,6 +237,14 @@ SETTINGS = {
                 "Duração do silenciamento (minutos)",
                 "number",
             ),
+            "staff_absence_panel_channel": (
+                "Canal do painel de ausência",
+                "channel",
+            ),
+            "staff_absence_log_channel": (
+                "Canal de registros de ausência",
+                "channel",
+            ),
         },
     },
     "boost": {
@@ -285,7 +297,36 @@ SETTINGS = {
             "tickets_support_roles": ("Cargos de suporte", "roles"),
             "tickets_panel_channel": ("Canal do painel", "channel"),
             "tickets_log_channel": ("Canal de logs", "channel"),
+            "tickets_category": ("Categoria dos canais de tickets", "category"),
+            "tickets_channel_name": ("Nome dos canais de tickets", "ticket_name"),
             "tickets_config": ("Embeds, opções, botões e modal", "ticket_config"),
+        },
+    },
+    "security": {
+        "label": "Segurança",
+        "description": (
+            "Configure anti-bot, anti-spam, anti-flood, anti-everyone e alertas "
+            "para cargos com Administrator. O bot precisa das permissões usadas "
+            "pelas punições e de Ver registro de auditoria para identificar autores."
+        ),
+        "items": {
+            "security_alert_channel": ("Canal de alertas de segurança", "channel"),
+            "security_anti_bot": ("Banir bots não confiáveis", "toggle"),
+            "security_trusted_bot_ids": ("Bots confiáveis (com confirmação)", "trusted_bot_ids"),
+            "security_anti_spam": ("Ativar anti-spam", "toggle"),
+            "security_spam_threshold": ("Mensagens para detectar spam", "number"),
+            "security_spam_window": ("Janela do anti-spam (segundos)", "number"),
+            "security_spam_action": ("Punição do anti-spam", "choice"),
+            "security_spam_mute_seconds": ("Duração do mute anti-spam", "duration"),
+            "security_anti_flood": ("Ativar anti-flood", "toggle"),
+            "security_flood_threshold": ("Mensagens para detectar flood", "number"),
+            "security_flood_window": ("Janela do anti-flood (segundos)", "number"),
+            "security_flood_message_length": ("Tamanho para considerar mensagem grande", "number"),
+            "security_flood_action": ("Punição do anti-flood", "choice"),
+            "security_flood_mute_seconds": ("Duração do mute anti-flood", "duration"),
+            "security_anti_everyone": ("Bloquear @everyone e @here", "toggle"),
+            "security_everyone_allowed_roles": ("Cargos liberados para mencionar everyone", "roles"),
+            "security_admin_role_alerts": ("Alertar sobre cargos Administrator", "toggle"),
         },
     },
     "insta": {
@@ -501,6 +542,81 @@ WARN_PUNISHMENT_CHOICES = {
     "kick": "Advertência + expulsão",
     "ban": "Advertência + banimento",
 }
+SECURITY_PUNISHMENT_CHOICES = {
+    "mute": "Silenciar (timeout)",
+    "kick": "Expulsar",
+    "ban": "Banir",
+}
+SETTING_CHOICES = {
+    "warn_additional_punishment": WARN_PUNISHMENT_CHOICES,
+    "security_spam_action": SECURITY_PUNISHMENT_CHOICES,
+    "security_flood_action": SECURITY_PUNISHMENT_CHOICES,
+}
+NUMBER_SETTING_RANGES = {
+    "family_member_limit": (1, 25),
+    "warn_timeout_minutes": (1, 40320),
+    "security_spam_threshold": (2, 50),
+    "security_spam_window": (1, 60),
+    "security_flood_threshold": (2, 50),
+    "security_flood_window": (1, 60),
+    "security_flood_message_length": (100, 4000),
+}
+
+
+def number_setting_range(key: str) -> tuple[int, int]:
+    return NUMBER_SETTING_RANGES.get(key, (1, 9999))
+
+
+MAX_TIMEOUT_SECONDS = 28 * 24 * 60 * 60
+DURATION_UNITS = {
+    "d": 24 * 60 * 60,
+    "dia": 24 * 60 * 60,
+    "dias": 24 * 60 * 60,
+    "h": 60 * 60,
+    "hr": 60 * 60,
+    "hrs": 60 * 60,
+    "hora": 60 * 60,
+    "horas": 60 * 60,
+    "m": 60,
+    "min": 60,
+    "mins": 60,
+    "minuto": 60,
+    "minutos": 60,
+    "s": 1,
+    "segundo": 1,
+    "segundos": 1,
+    "sec": 1,
+    "secs": 1,
+}
+DURATION_PART_PATTERN = re.compile(
+    r"(\d+)\s*(dias?|d|horas?|hrs?|h|minutos?|mins?|min|m|segundos?|secs?|s)",
+    re.IGNORECASE,
+)
+
+
+def parse_duration(value: str) -> int:
+    parts = list(DURATION_PART_PATTERN.finditer(value.strip().casefold()))
+    remainder = DURATION_PART_PATTERN.sub("", value.strip().casefold())
+    if not parts or re.sub(r"[\s,;+]", "", remainder):
+        raise ValueError("Informe uma duração como `2h 30min` ou `1 dia`.")
+    seconds = sum(
+        int(match.group(1)) * DURATION_UNITS[match.group(2).casefold()]
+        for match in parts
+    )
+    if not 1 <= seconds <= MAX_TIMEOUT_SECONDS:
+        raise ValueError("A duração precisa estar entre 1 segundo e 28 dias.")
+    return seconds
+
+
+def format_duration(seconds: int) -> str:
+    units = (("d", 86400), ("h", 3600), ("min", 60), ("s", 1))
+    remaining = seconds
+    parts = []
+    for label, unit_seconds in units:
+        amount, remaining = divmod(remaining, unit_seconds)
+        if amount:
+            parts.append(f"{amount}{label}")
+    return " ".join(parts) or "0s"
 
 
 class NumberSettingModal(HotReloadAwareModal):
@@ -509,34 +625,151 @@ class NumberSettingModal(HotReloadAwareModal):
         self.menu = menu
         self.guild_id = guild_id
         self.key = key
-        max_value = {
-            "family_member_limit": 25,
-            "warn_timeout_minutes": 40320,
-        }.get(key, 9999)
+        minimum, max_value = number_setting_range(key)
         self.value_input = discord.ui.TextInput(
             label=label,
-            placeholder=f"Digite um número entre 1 e {max_value}",
+            placeholder=f"Digite um número entre {minimum} e {max_value}",
             min_length=1,
             max_length=len(str(max_value)),
         )
         self.add_item(self.value_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        minimum, max_value = number_setting_range(self.key)
         try:
             value = int(self.value_input.value)
-            max_value = {
-                "family_member_limit": 25,
-                "warn_timeout_minutes": 40320,
-            }.get(self.key, 9999)
-            if value < 1 or value > max_value:
+            if value < minimum or value > max_value:
                 raise ValueError
         except ValueError:
             return await interaction.response.send_message(
-                f"Informe um número entre 1 e {max_value}.", ephemeral=True
+                f"Informe um número entre {minimum} e {max_value}.",
+                ephemeral=True,
             )
         await self.menu.set_value(self.guild_id, self.key, value)
         await interaction.response.send_message(
             f"Configuração salva: **{value}**.", ephemeral=True
+        )
+
+
+class DurationSettingModal(HotReloadAwareModal):
+    def __init__(self, menu: "Menu", guild_id: int, key: str, label: str):
+        super().__init__(title=f"Configurar {label}"[:45])
+        self.menu = menu
+        self.guild_id = guild_id
+        self.key = key
+        current = menu.get_value(guild_id, key, 600)
+        try:
+            current_seconds = int(current)
+            if not 1 <= current_seconds <= MAX_TIMEOUT_SECONDS:
+                raise ValueError
+        except (TypeError, ValueError):
+            current_seconds = 600
+        self.value_input = discord.ui.TextInput(
+            label=label[:45],
+            default=format_duration(current_seconds),
+            placeholder="Ex.: 2h 30min, 1 dia, 45s",
+            max_length=100,
+            required=True,
+        )
+        self.add_item(self.value_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            seconds = parse_duration(self.value_input.value)
+        except ValueError as error:
+            return await interaction.response.send_message(str(error), ephemeral=True)
+        await self.menu.set_value(self.guild_id, self.key, seconds)
+        await interaction.response.send_message(
+            f"Duração salva: **{format_duration(seconds)}**.",
+            ephemeral=True,
+        )
+
+
+class TicketChannelNameModal(HotReloadAwareModal):
+    def __init__(self, menu: "Menu", guild_id: int):
+        super().__init__(title="Nome dos canais de tickets")
+        self.menu = menu
+        self.guild_id = guild_id
+        self.name_input = discord.ui.TextInput(
+            label="Modelo do nome",
+            default=menu.get_value(
+                guild_id,
+                "tickets_channel_name",
+                DEFAULT_TICKET_CHANNEL_NAME,
+            ),
+            placeholder="ticket-[user]-[numero]",
+            max_length=100,
+            required=True,
+        )
+        self.add_item(self.name_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        value = self.name_input.value.strip()
+        placeholders = set(re.findall(r"\[([^\]]+)\]", value))
+        invalid = placeholders - {"user", "numero", "user.atendente"}
+        if invalid:
+            return await interaction.response.send_message(
+                "Placeholders válidos: `[user]`, `[numero]` e "
+                "`[user.atendente]`.",
+                ephemeral=True,
+            )
+        if not value:
+            return await interaction.response.send_message(
+                "Informe o modelo do nome do canal.",
+                ephemeral=True,
+            )
+        await self.menu.set_value(self.guild_id, "tickets_channel_name", value)
+        await interaction.response.send_message(
+            "Modelo salvo. `[user.atendente]` será preenchido quando alguém "
+            "assumir o ticket.",
+            ephemeral=True,
+        )
+
+
+class TrustedBotIdsModal(HotReloadAwareModal):
+    def __init__(self, menu: "Menu", guild_id: int):
+        super().__init__(title="Confirmar bots confiáveis")
+        self.menu = menu
+        self.guild_id = guild_id
+        current = menu.get_value(guild_id, "security_trusted_bot_ids", [])
+        if not isinstance(current, list):
+            current = []
+        self.ids_input = discord.ui.TextInput(
+            label="IDs confirmados (separados por vírgula ou linha)",
+            default="\n".join(str(value) for value in current)[:4000] or None,
+            placeholder="IDs adicionados aqui serão confiáveis automaticamente",
+            style=discord.TextStyle.paragraph,
+            max_length=4000,
+            required=False,
+        )
+        self.add_item(self.ids_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        raw_ids = re.split(r"[\s,;]+", self.ids_input.value.strip())
+        parsed_ids: list[int] = []
+        for raw_id in filter(None, raw_ids):
+            if not raw_id.isdigit() or not 1 <= int(raw_id) <= 2**64 - 1:
+                return await interaction.response.send_message(
+                    f"`{raw_id}` não é um ID válido do Discord.",
+                    ephemeral=True,
+                )
+            bot_id = int(raw_id)
+            if bot_id not in parsed_ids:
+                parsed_ids.append(bot_id)
+        if len(parsed_ids) > 100:
+            return await interaction.response.send_message(
+                "Você pode confirmar até 100 bots confiáveis.",
+                ephemeral=True,
+            )
+        await self.menu.set_value(
+            self.guild_id,
+            "security_trusted_bot_ids",
+            parsed_ids,
+        )
+        await interaction.response.send_message(
+            f"Confirmação registrada para {len(parsed_ids)} bot(s). "
+            "Eles serão aceitos automaticamente enquanto o anti-bot estiver ativo.",
+            ephemeral=True,
         )
 
 
@@ -955,9 +1188,13 @@ class SettingSelect(discord.ui.Select):
                         "quotes_style",
                         "fish_voices",
                         "ticket_config",
+                        "ticket_name",
+                        "trusted_bot_ids",
                     }
                     else "Informe o texto usado por este módulo."
                     if kind == "text"
+                    else "Use h, d, min e s, por exemplo `2h 30min`."
+                    if kind == "duration"
                     else "Defina o valor numérico desta configuração."
                     if kind == "number"
                     else f"Tipo: {kind}"
@@ -1012,8 +1249,11 @@ class RoleSettingSelect(discord.ui.RoleSelect):
 
 class ChoiceSettingSelect(discord.ui.Select):
     def __init__(self, view: "MenuView"):
+        choices = SETTING_CHOICES.get(view.setting, WARN_PUNISHMENT_CHOICES)
         current_value = view.menu.get_value(
-            view.guild_id, view.setting, "none"
+            view.guild_id,
+            view.setting,
+            "mute" if view.setting.startswith("security_") else "none",
         )
         options = [
             discord.SelectOption(
@@ -1021,10 +1261,10 @@ class ChoiceSettingSelect(discord.ui.Select):
                 value=value,
                 default=value == current_value,
             )
-            for value, label in WARN_PUNISHMENT_CHOICES.items()
+            for value, label in choices.items()
         ]
         super().__init__(
-            placeholder="Escolha a punição adicional",
+            placeholder="Escolha a punição",
             min_values=1,
             max_values=1,
             options=options,
@@ -1032,6 +1272,21 @@ class ChoiceSettingSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: MenuView = self.view
+        if (
+            self.values[0] == "mute"
+            and view.setting
+            in {"security_spam_action", "security_flood_action"}
+        ):
+            duration_key = (
+                "security_spam_mute_seconds"
+                if view.setting == "security_spam_action"
+                else "security_flood_mute_seconds"
+            )
+            if view.menu.get_value(interaction.guild_id, duration_key) is None:
+                return await interaction.response.send_message(
+                    "Configure a duração do mute antes de selecionar essa punição.",
+                    ephemeral=True,
+                )
         await view.menu.set_value(
             interaction.guild_id, view.setting, self.values[0]
         )
@@ -1053,6 +1308,7 @@ class ChannelSettingSelect(discord.ui.ChannelSelect):
             "logs": "Selecione o canal que receberá os registros",
             "levels": "Selecione o canal para enviar os níveis",
             "tickets": "Selecione um canal de texto",
+            "security": "Selecione o canal de alertas de segurança",
         }.get(view.category, "Selecione o canal deste módulo")
         super().__init__(
             placeholder=placeholder,
@@ -1072,9 +1328,14 @@ class ChannelSettingSelect(discord.ui.ChannelSelect):
 
 
 class ChannelCategorySettingSelect(discord.ui.ChannelSelect):
-    def __init__(self):
+    def __init__(self, view: "MenuView"):
+        placeholder = (
+            "Selecione a categoria dos tickets"
+            if view.setting == "tickets_category"
+            else "Selecione a categoria das calls de família"
+        )
         super().__init__(
-            placeholder="Selecione a categoria das calls de família",
+            placeholder=placeholder,
             min_values=0,
             max_values=1,
             channel_types=[discord.ChannelType.category],
@@ -1609,6 +1870,26 @@ class NumberSettingButton(discord.ui.Button):
         )
 
 
+class DurationSettingButton(discord.ui.Button):
+    def __init__(self, label: str):
+        super().__init__(
+            label=f"Definir: {label}"[:80],
+            style=discord.ButtonStyle.primary,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: MenuView = self.view
+        label = SETTINGS[view.category]["items"][view.setting][0]
+        await interaction.response.send_modal(
+            DurationSettingModal(
+                view.menu,
+                interaction.guild_id,
+                view.setting,
+                label,
+            )
+        )
+
+
 class TextSettingButton(discord.ui.Button):
     def __init__(self, view: "MenuView", label: str):
         super().__init__(label=f"Definir: {label}"[:80], style=discord.ButtonStyle.primary)
@@ -1632,6 +1913,34 @@ class TicketConfigButton(discord.ui.Button):
         view: MenuView = self.view
         await interaction.response.send_modal(
             TicketConfigModal(view.menu, interaction.guild_id)
+        )
+
+
+class TicketChannelNameButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(
+            label="Editar modelo do nome",
+            style=discord.ButtonStyle.primary,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: MenuView = self.view
+        await interaction.response.send_modal(
+            TicketChannelNameModal(view.menu, interaction.guild_id)
+        )
+
+
+class TrustedBotIdsButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(
+            label="Confirmar IDs confiáveis",
+            style=discord.ButtonStyle.primary,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: MenuView = self.view
+        await interaction.response.send_modal(
+            TrustedBotIdsModal(view.menu, interaction.guild_id)
         )
 
 
@@ -1675,6 +1984,29 @@ class ToggleSettingButton(discord.ui.Button):
                 "o sistema.",
                 ephemeral=True,
             )
+        if not current and view.setting in {
+            "security_anti_spam",
+            "security_anti_flood",
+        }:
+            action_key = (
+                "security_spam_action"
+                if view.setting == "security_anti_spam"
+                else "security_flood_action"
+            )
+            duration_key = (
+                "security_spam_mute_seconds"
+                if view.setting == "security_anti_spam"
+                else "security_flood_mute_seconds"
+            )
+            if (
+                view.menu.get_value(interaction.guild_id, action_key, "mute")
+                == "mute"
+                and view.menu.get_value(interaction.guild_id, duration_key) is None
+            ):
+                return await interaction.response.send_message(
+                    "Configure a duração do mute antes de ativar esse filtro.",
+                    ephemeral=True,
+                )
         await view.menu.set_value(interaction.guild_id, view.setting, not current)
         view.rebuild()
         await interaction.response.edit_message(
@@ -2339,16 +2671,22 @@ class MenuView(ComponentsV2View):
             if self.category == "boost"
             else None
         )
+        setting_defaults = {
+            "warn_additional_punishment": "none",
+            "warn_timeout_minutes": 10,
+            "tickets_channel_name": DEFAULT_TICKET_CHANNEL_NAME,
+            "security_spam_threshold": 5,
+            "security_spam_window": 5,
+            "security_spam_action": "mute",
+            "security_flood_threshold": 3,
+            "security_flood_window": 5,
+            "security_flood_message_length": 1000,
+            "security_flood_action": "mute",
+        }
         value = self.menu.get_value(
             guild.id,
             self.setting,
-            (
-                "none"
-                if self.setting == "warn_additional_punishment"
-                else 10
-                if self.setting == "warn_timeout_minutes"
-                else None
-            ),
+            setting_defaults.get(self.setting),
         )
         if kind == "rank_intro":
             prefix = self.setting
@@ -2416,6 +2754,23 @@ class MenuView(ComponentsV2View):
                 )
             except ValueError:
                 display = "Configuração inválida; abra o editor para corrigir."
+        elif kind == "trusted_bot_ids":
+            trusted_ids = value if isinstance(value, list) else []
+            listed_ids = ", ".join(str(bot_id) for bot_id in trusted_ids)
+            display = (
+                f"{len(trusted_ids)} ID(s) confirmado(s): "
+                + (listed_ids[:700] or "nenhum")
+            )
+        elif kind == "ticket_name":
+            display = str(value or DEFAULT_TICKET_CHANNEL_NAME)
+        elif kind == "duration":
+            if value is None:
+                display = "Duração não configurada"
+            else:
+                try:
+                    display = format_duration(int(value))
+                except (TypeError, ValueError):
+                    display = "Duração inválida; abra o editor para corrigir."
         elif value is None:
             display = "Desconfigurado"
         elif kind == "role":
@@ -2437,7 +2792,11 @@ class MenuView(ComponentsV2View):
         elif kind == "toggle":
             display = "Ativado" if value else "Desativado"
         elif kind == "choice":
-            display = WARN_PUNISHMENT_CHOICES.get(str(value), "Somente advertência")
+            choices = SETTING_CHOICES.get(
+                self.setting,
+                WARN_PUNISHMENT_CHOICES,
+            )
+            display = choices.get(str(value), "Não configurada")
         else:
             display = str(value)
         setting_text = f"**Valor atual:** {display}"
@@ -2480,7 +2839,7 @@ class MenuView(ComponentsV2View):
             elif kind == "channel":
                 self.add_item(ChannelSettingSelect(self))
             elif kind == "category":
-                self.add_item(ChannelCategorySettingSelect())
+                self.add_item(ChannelCategorySettingSelect(self))
             elif kind == "quotes_style":
                 self.add_item(QuoteStyleButton())
             elif kind == "number":
@@ -2491,6 +2850,13 @@ class MenuView(ComponentsV2View):
                 self.add_item(TextSettingButton(self, label))
             elif kind == "ticket_config":
                 self.add_item(TicketConfigButton())
+            elif kind == "ticket_name":
+                self.add_item(TicketChannelNameButton())
+            elif kind == "trusted_bot_ids":
+                self.add_item(TrustedBotIdsButton())
+            elif kind == "duration":
+                label = SETTINGS[self.category]["items"][self.setting][0]
+                self.add_item(DurationSettingButton(label))
             elif kind == "welcome_text":
                 self.add_item(WelcomeTextButton())
             elif kind == "welcome_assets":

@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from .components_v2 import (
+    ComponentsV2View,
     HotReloadAwareModal,
     HotReloadAwareView,
     components_v2,
@@ -18,7 +19,12 @@ from .components_v2 import (
 )
 from .database import Pool, create_pool
 
-from .menu import DEVELOPER_ID, WARN_PUNISHMENT_CHOICES
+from .menu import (
+    DEVELOPER_ID,
+    WARN_PUNISHMENT_CHOICES,
+    format_duration,
+    parse_duration,
+)
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +177,144 @@ class NukeChannelView(HotReloadAwareView):
             view=None,
         )
         self.stop()
+
+
+class StaffAbsenceModal(HotReloadAwareModal):
+    def __init__(self, admin: "Admin"):
+        super().__init__(title="Registrar ausência da equipe")
+        self.admin = admin
+        self.reason_input = discord.ui.TextInput(
+            label="Motivo da ausência",
+            placeholder="Informe o motivo",
+            max_length=500,
+            style=discord.TextStyle.paragraph,
+        )
+        self.duration_input = discord.ui.TextInput(
+            label="Duração",
+            placeholder="Ex.: 3h, 2 dias ou 1h 30min",
+            max_length=100,
+        )
+        self.add_item(self.reason_input)
+        self.add_item(self.duration_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if (
+            guild is None
+            or not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.manage_messages
+        ):
+            return await interaction.response.send_message(
+                "Este registro está disponível somente para a equipe autorizada.",
+                ephemeral=True,
+            )
+        try:
+            duration_seconds = parse_duration(self.duration_input.value)
+        except ValueError as error:
+            return await interaction.response.send_message(
+                str(error),
+                ephemeral=True,
+            )
+
+        menu = self.admin.bot.get_cog("Menu")
+        log_channel_id = (
+            menu.get_value(guild.id, "staff_absence_log_channel")
+            if menu is not None
+            else None
+        )
+        log_channel = (
+            guild.get_channel(int(log_channel_id)) if log_channel_id else None
+        )
+        if not isinstance(log_channel, (discord.TextChannel, discord.Thread)):
+            return await interaction.response.send_message(
+                "Configure um canal de registros de ausência na seção "
+                "`Moderação` do `/menu`.",
+                ephemeral=True,
+            )
+        if self.admin.pool is None:
+            return await interaction.response.send_message(
+                "O banco de dados não está disponível no momento.",
+                ephemeral=True,
+            )
+
+        now = int(discord.utils.utcnow().timestamp())
+        expires_at = now + duration_seconds
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        absence = await self.admin.pool.fetchrow(
+            """
+            INSERT INTO hakari_staff_absences (
+                guild_id, user_id, reason, expires_at, ended_at
+            ) VALUES ($1, $2, $3, $4, NULL)
+            ON CONFLICT (guild_id, user_id) DO UPDATE
+            SET reason = EXCLUDED.reason,
+                expires_at = EXCLUDED.expires_at,
+                ended_at = NULL
+            WHERE hakari_staff_absences.ended_at IS NOT NULL
+               OR hakari_staff_absences.expires_at <= $5
+            RETURNING user_id, reason, expires_at
+            """,
+            guild.id,
+            interaction.user.id,
+            self.reason_input.value.strip(),
+            expires_at,
+            now,
+        )
+        if absence is None:
+            return await interaction.followup.send(
+                "Você já tem uma ausência ativa registrada.",
+                ephemeral=True,
+            )
+
+        embed = discord.Embed(
+            title="Ausência da equipe registrada",
+            description=(
+                f"**Pessoa:** {interaction.user.mention}\n"
+                f"**Motivo:** {self.reason_input.value.strip()}\n"
+                f"**Duração:** {format_duration(duration_seconds)}\n"
+                f"**Retorno previsto:** <t:{expires_at}:F>"
+            ),
+            color=discord.Color.gold(),
+            timestamp=discord.utils.utcnow(),
+        )
+        logged = await self.admin._send_absence_log(guild, embed)
+        await interaction.followup.send(
+            f"Ausência registrada até <t:{expires_at}:F>."
+            if logged
+            else (
+                f"Ausência registrada até <t:{expires_at}:F>, mas não consegui "
+                "enviar o registro. Verifique o canal configurado e as permissões do bot."
+            ),
+            ephemeral=True,
+        )
+
+
+class StaffAbsencePanelView(ComponentsV2View):
+    def __init__(self, admin: "Admin"):
+        super().__init__(timeout=None)
+        self.add_item(StaffAbsenceButton(admin))
+
+
+class StaffAbsenceButton(discord.ui.Button):
+    def __init__(self, admin: "Admin"):
+        super().__init__(
+            label="Registrar ausência",
+            style=discord.ButtonStyle.primary,
+            emoji="🕒",
+            custom_id="staff_absence:register",
+        )
+        self.admin = admin
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if (
+            interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.manage_messages
+        ):
+            return await interaction.response.send_message(
+                "Este registro está disponível somente para a equipe autorizada.",
+                ephemeral=True,
+            )
+        await interaction.response.send_modal(StaffAbsenceModal(self.admin))
 
 
 class BoostAssignmentView(HotReloadAwareView):
@@ -402,6 +546,7 @@ class Admin(commands.Cog):
         self.bot = bot
         self.pool: Pool | None = None
         self._temporary_ban_lock = asyncio.Lock()
+        self._absence_expiry_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
         self.pool = await create_pool()
@@ -429,9 +574,23 @@ class Admin(commands.Cog):
             )
             """
         )
+        await self.pool.execute(
+            """
+            CREATE TABLE IF NOT EXISTS hakari_staff_absences (
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                reason TEXT NOT NULL,
+                expires_at BIGINT NOT NULL,
+                ended_at BIGINT,
+                PRIMARY KEY (guild_id, user_id)
+            )
+            """
+        )
+        self.bot.add_view(StaffAbsencePanelView(self))
 
     async def cog_unload(self) -> None:
         self.expire_temporary_bans.cancel()
+        self.expire_staff_absences.cancel()
 
     @tasks.loop(seconds=30)
     async def expire_temporary_bans(self) -> None:
@@ -498,6 +657,164 @@ class Admin(commands.Cog):
     async def on_ready(self) -> None:
         if not self.expire_temporary_bans.is_running():
             self.expire_temporary_bans.start()
+        if not self.expire_staff_absences.is_running():
+            self.expire_staff_absences.start()
+
+    @tasks.loop(seconds=30)
+    async def expire_staff_absences(self) -> None:
+        if self.pool is None:
+            return
+        async with self._absence_expiry_lock:
+            now = int(discord.utils.utcnow().timestamp())
+            absences = await self.pool.fetch(
+                """
+                SELECT guild_id, user_id, reason, expires_at
+                FROM hakari_staff_absences
+                WHERE ended_at IS NULL AND expires_at <= $1
+                ORDER BY expires_at
+                LIMIT 50
+                """,
+                now,
+            )
+            for absence in absences:
+                guild = self.bot.get_guild(int(absence["guild_id"]))
+                if guild is None:
+                    continue
+                embed = discord.Embed(
+                    title="Ausência da equipe encerrada",
+                    description=(
+                        f"<@{absence['user_id']}> concluiu o período de ausência.\n"
+                        f"**Motivo registrado:** {absence['reason']}\n"
+                        f"**Retorno previsto:** <t:{absence['expires_at']}:F>"
+                    ),
+                    color=discord.Color.green(),
+                    timestamp=discord.utils.utcnow(),
+                )
+                if not await self._send_absence_log(guild, embed):
+                    continue
+                await self.pool.execute(
+                    """
+                    UPDATE hakari_staff_absences SET ended_at = $1
+                    WHERE guild_id = $2 AND user_id = $3
+                      AND ended_at IS NULL AND expires_at <= $1
+                    """,
+                    now,
+                    int(absence["guild_id"]),
+                    int(absence["user_id"]),
+                )
+
+    @expire_staff_absences.before_loop
+    async def before_expire_staff_absences(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def _send_absence_log(
+        self, guild: discord.Guild, embed: discord.Embed
+    ) -> bool:
+        menu = self.bot.get_cog("Menu")
+        channel_id = (
+            menu.get_value(guild.id, "staff_absence_log_channel")
+            if menu is not None
+            else None
+        )
+        channel = (
+            guild.get_channel(int(channel_id))
+            if channel_id and str(channel_id).isdigit()
+            else None
+        )
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            log.error(
+                "Canal de registros de ausência não configurado ou inválido "
+                "(guild=%s).",
+                guild.id,
+            )
+            return False
+        try:
+            await channel.send(
+                view=components_v2(embed),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except (discord.Forbidden, discord.HTTPException) as error:
+            log.error(
+                "Não foi possível registrar ausência em %s: %s",
+                channel.id,
+                error,
+            )
+            return False
+        return True
+
+    @app_commands.command(
+        name="ausencia_painel",
+        description="Publica o painel de registro de ausência da equipe.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def publish_absence_panel(
+        self, interaction: discord.Interaction
+    ) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message(
+                "Use este comando dentro de um servidor.",
+                ephemeral=True,
+            )
+        menu = self.bot.get_cog("Menu")
+        panel_channel_id = (
+            menu.get_value(guild.id, "staff_absence_panel_channel")
+            if menu is not None
+            else None
+        )
+        panel_channel = (
+            guild.get_channel(int(panel_channel_id))
+            if panel_channel_id and str(panel_channel_id).isdigit()
+            else None
+        )
+        if not isinstance(panel_channel, discord.TextChannel):
+            return await interaction.response.send_message(
+                "Configure o canal do painel de ausência na seção `Moderação` "
+                "do `/menu`.",
+                ephemeral=True,
+            )
+        log_channel_id = (
+            menu.get_value(guild.id, "staff_absence_log_channel")
+            if menu is not None
+            else None
+        )
+        log_channel = (
+            guild.get_channel(int(log_channel_id))
+            if log_channel_id and str(log_channel_id).isdigit()
+            else None
+        )
+        if not isinstance(log_channel, (discord.TextChannel, discord.Thread)):
+            return await interaction.response.send_message(
+                "Configure também o canal de registros de ausência no `/menu`.",
+                ephemeral=True,
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            message = await panel_channel.send(
+                view=components_v2(
+                    content=(
+                        "A equipe pode registrar aqui uma ausência temporária. "
+                        "Somente membros com permissão de gerenciar mensagens "
+                        "podem enviar o formulário."
+                    ),
+                    view=StaffAbsencePanelView(self),
+                )
+            )
+        except (discord.Forbidden, discord.HTTPException) as error:
+            log.error(
+                "Não foi possível publicar painel de ausência em %s: %s",
+                panel_channel.id,
+                error,
+            )
+            return await interaction.followup.send(
+                f"Não consegui publicar o painel: {error}",
+                ephemeral=True,
+            )
+        await interaction.followup.send(
+            f"Painel publicado em {message.jump_url}.",
+            ephemeral=True,
+        )
 
     def _can_act(self, actor: discord.Member, target: discord.Member, guild: discord.Guild) -> tuple[bool, str]:
         """Verifica se um membro pode agir em outro"""

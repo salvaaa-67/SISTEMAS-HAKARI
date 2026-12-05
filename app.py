@@ -2,6 +2,7 @@ import asyncio
 import os
 import random
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -87,6 +88,7 @@ class HakariBot(commands.Bot):
         self.guild_command_sync_semaphore = asyncio.Semaphore(5)
         self.hot_reload_lock = asyncio.Lock()
         self.hot_reload_in_progress = False
+        self.started_at = time.monotonic()
         self.presence_status = discord.Status.idle
         self.process = psutil.Process(os.getpid())
         self.process.cpu_percent(interval=None)

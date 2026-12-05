@@ -782,6 +782,72 @@ class Boost(commands.Cog):
         self.pending_icon_edits: dict[str, dict] = {}
         self.pool: asyncpg.Pool | None = None
 
+    @app_commands.command(
+        name="boosters",
+        description="Lista os membros que estão impulsionando o servidor.",
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(page="Página da lista, com até 20 boosters.")
+    async def boosters(
+        self,
+        interaction: discord.Interaction,
+        page: app_commands.Range[int, 1, 100] = 1,
+    ) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message(
+                "Use este comando em um servidor.",
+                ephemeral=True,
+            )
+        await interaction.response.defer(thinking=True)
+        try:
+            boosters = [
+                member
+                async for member in guild.fetch_members(limit=None)
+                if member.premium_since is not None
+            ]
+        except (discord.Forbidden, discord.HTTPException) as error:
+            print(
+                f"Não foi possível consultar os boosters (guild={guild.id}): "
+                f"{type(error).__name__}: {error}",
+                flush=True,
+            )
+            return await interaction.followup.send(
+                f"Não consegui carregar os membros do servidor: {error}",
+                ephemeral=True,
+            )
+
+        boosters.sort(key=lambda member: member.premium_since or discord.utils.utcnow())
+        page_size = 20
+        page_count = max(1, (len(boosters) + page_size - 1) // page_size)
+        if page > page_count:
+            return await interaction.followup.send(
+                f"Essa página não existe. O servidor tem {page_count} página(s).",
+                ephemeral=True,
+            )
+        start = (page - 1) * page_size
+        entries = [
+            f"{index}. {member.mention} — desde "
+            f"<t:{int(member.premium_since.timestamp())}:D>"
+            for index, member in enumerate(
+                boosters[start:start + page_size],
+                start=start + 1,
+            )
+        ]
+        description = "\n".join(entries) or "Nenhum membro está impulsionando o servidor."
+        await interaction.followup.send(
+            view=components_v2(
+                discord.Embed(
+                    title=f"Boosters · {guild.name}",
+                    description=(
+                        f"**Total:** {len(boosters):,}\n"
+                        f"**Página:** {page}/{page_count}\n\n{description}"
+                    ),
+                    color=discord.Color.purple(),
+                )
+            )
+        )
+
     async def cog_load(self) -> None:
         if self.storage_path.exists():
             try:

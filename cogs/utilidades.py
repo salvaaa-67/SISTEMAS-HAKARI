@@ -1,5 +1,7 @@
 import logging
+import platform
 import random
+import time
 
 import discord
 from discord.ext import commands
@@ -75,9 +77,12 @@ class ServerInfo(commands.Cog):
 
         embed.add_field(
             name="👥 Membros",
-            value=guild.member_count,
+            value=guild.member_count or 0,
             inline=True
         )
+        embed.add_field(name="🆔 ID", value=str(guild.id), inline=True)
+        embed.add_field(name="📚 Canais", value=len(guild.channels), inline=True)
+        embed.add_field(name="🎭 Cargos", value=len(guild.roles), inline=True)
 
         embed.add_field(
             name="🚀 Boosts",
@@ -123,9 +128,12 @@ class ServerInfo(commands.Cog):
 
         embed.add_field(
             name="👥 Membros",
-            value=guild.member_count,
+            value=guild.member_count or 0,
             inline=True
         )
+        embed.add_field(name="🆔 ID", value=str(guild.id), inline=True)
+        embed.add_field(name="📚 Canais", value=len(guild.channels), inline=True)
+        embed.add_field(name="🎭 Cargos", value=len(guild.roles), inline=True)
 
         embed.add_field(
             name="🚀 Boosts",
@@ -232,6 +240,16 @@ class Utilities(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
+    def uptime(self) -> str:
+        seconds = max(
+            0,
+            int(time.monotonic() - getattr(self.bot, "started_at", time.monotonic())),
+        )
+        days, remainder = divmod(seconds, 86400)
+        hours, remainder = divmod(remainder, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{days}d {hours}h {minutes}min {seconds}s"
+
     def _help_pages(self) -> list[str]:
         category_names = {
             "Admin": "Moderação",
@@ -321,7 +339,8 @@ class Utilities(commands.Cog):
         embed = discord.Embed(
             title="🏓 PONG PORRA!",
             description=(
-                f"eu respondo seus comandos em até: **{latency} milissegundos**!"
+                f"eu respondo seus comandos em até: **{latency} milissegundos**!\n"
+                f"**Uptime:** {self.uptime()}"
             ),
             color=(
                 discord.Color.green()
@@ -345,7 +364,8 @@ class Utilities(commands.Cog):
         embed = discord.Embed(
             title="🏓 Pong!",
             description=(
-                f"Eu respondo seus comandos em até: **{latency} milissegundos**."
+                f"Eu respondo seus comandos em até: **{latency} milissegundos**.\n"
+                f"**Uptime:** {self.uptime()}"
             ),
             color=(
                 discord.Color.green()
@@ -357,6 +377,148 @@ class Utilities(commands.Cog):
         )
 
         await interaction.response.send_message(view=components_v2(embed))
+
+    @app_commands.command(
+        name="channelinfo",
+        description="Mostra informações do canal selecionado ou atual.",
+    )
+    @app_commands.guild_only()
+    async def channelinfo(
+        self,
+        interaction: discord.Interaction,
+        channel: discord.abc.GuildChannel | None = None,
+    ) -> None:
+        channel = channel or interaction.channel
+        if not isinstance(channel, discord.abc.GuildChannel):
+            return await interaction.response.send_message(
+                "Selecione um canal deste servidor.",
+                ephemeral=True,
+            )
+        category = channel.category
+        details = [
+            f"**ID:** `{channel.id}`",
+            f"**Tipo:** {channel.type.name.replace('_', ' ').title()}",
+            f"**Criado:** <t:{int(channel.created_at.timestamp())}:F>",
+            (
+                f"**Categoria:** {category.name} (`{category.id}`)"
+                if category is not None
+                else "**Categoria:** Nenhuma"
+            ),
+        ]
+        if isinstance(channel, discord.TextChannel):
+            details.extend(
+                (
+                    f"**Tópico:** {channel.topic or 'Não definido'}",
+                    f"**NSFW:** {'Sim' if channel.nsfw else 'Não'}",
+                    f"**Sincronizado com categoria:** "
+                    f"{'Sim' if channel.permissions_synced else 'Não'}",
+                )
+            )
+        elif isinstance(channel, discord.VoiceChannel):
+            details.extend(
+                (
+                    f"**Limite de participantes:** "
+                    f"{channel.user_limit or 'Sem limite'}",
+                    f"**Bitrate:** {channel.bitrate // 1000} kbps",
+                )
+            )
+        await interaction.response.send_message(
+            view=components_v2(
+                discord.Embed(
+                    title=f"Canal · {channel.name}",
+                    description="\n".join(details),
+                    color=discord.Color.blurple(),
+                )
+            ),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="membercount",
+        description="Mostra quantos membros e bots há no servidor.",
+    )
+    @app_commands.guild_only()
+    async def membercount(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message(
+                "Use este comando em um servidor.",
+                ephemeral=True,
+            )
+        cached_members = guild.members
+        humans = sum(not member.bot for member in cached_members)
+        bots = len(cached_members) - humans
+        await interaction.response.send_message(
+            view=components_v2(
+                discord.Embed(
+                    title=f"Membros · {guild.name}",
+                    description=(
+                        f"**Total no servidor:** {guild.member_count or 0:,}\n"
+                        f"**Humanos em cache:** {humans:,}\n"
+                        f"**Bots em cache:** {bots:,}"
+                    ),
+                    color=discord.Color.blurple(),
+                )
+            )
+        )
+
+    @app_commands.command(
+        name="stats",
+        description="Mostra estatísticas do bot e do servidor.",
+    )
+    @app_commands.guild_only()
+    async def stats(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message(
+                "Use este comando em um servidor.",
+                ephemeral=True,
+            )
+        process_memory = getattr(self.bot, "process_memory_used_mb", None)
+        details = [
+            f"**Latência:** {round(self.bot.latency * 1000)} ms",
+            f"**Uptime:** {self.uptime()}",
+            f"**Servidores conectados:** {len(self.bot.guilds):,}",
+            f"**Membros neste servidor:** {guild.member_count or 0:,}",
+            f"**Usuários em cache:** {len(self.bot.users):,}",
+            f"**Python:** {platform.python_version()}",
+        ]
+        if isinstance(process_memory, (int, float)):
+            details.append(f"**Memória do processo:** {process_memory:,.1f} MB")
+        await interaction.response.send_message(
+            view=components_v2(
+                discord.Embed(
+                    title="Estatísticas do bot",
+                    description="\n".join(details),
+                    color=discord.Color.blurple(),
+                )
+            ),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="suggestion",
+        description="Recebe uma sugestão para começar a participar do servidor.",
+    )
+    @app_commands.guild_only()
+    async def suggestion(self, interaction: discord.Interaction) -> None:
+        suggestions = (
+            "Confira as regras e os canais importantes para conhecer a comunidade.",
+            "Apresente-se em um canal apropriado e conte um pouco sobre seus interesses.",
+            "Explore os canais e escolha os assuntos de que você mais gosta.",
+            "Se tiver dúvidas, procure o canal de suporte ou peça ajuda à equipe.",
+            "Participe de uma conversa recente para conhecer outros membros.",
+        )
+        await interaction.response.send_message(
+            view=components_v2(
+                discord.Embed(
+                    title="Sugestão para participar",
+                    description=random.choice(suggestions),
+                    color=discord.Color.blurple(),
+                )
+            ),
+            ephemeral=True,
+        )
 
     @commands.hybrid_command(name="ajuda", description="Exibe todos os comandos separados por categoria")
     async def ajuda(self, ctx: commands.Context) -> None:

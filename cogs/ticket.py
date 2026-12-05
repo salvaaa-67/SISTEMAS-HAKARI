@@ -10,8 +10,9 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from .components_v2 import (
+    ComponentsV2View,
     HotReloadAwareModal,
-    HotReloadAwareView,
+    components_v2,
     hot_reload_interaction_check,
 )
 from .database import Pool, create_pool
@@ -37,6 +38,7 @@ DEFAULT_TICKET_CONFIG = {
     "form_title": "Abrir ticket",
     "form_fields": [],
 }
+DEFAULT_TICKET_CHANNEL_NAME = "ticket-[numero]"
 
 
 def ticket_config_defaults() -> dict:
@@ -152,6 +154,22 @@ def _ticket_slug(value: str) -> str:
     ascii_name = normalized.encode("ascii", "ignore").decode("ascii").lower()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_name).strip("-")
     return slug[:90] or "atendimento"
+
+
+def _ticket_channel_name(
+    template: str,
+    opener: discord.User | discord.Member,
+    number: int,
+    attendant: discord.Member | None = None,
+) -> str:
+    replacements = {
+        "[user]": opener.display_name,
+        "[numero]": f"{number:04d}",
+        "[user.atendente]": attendant.display_name if attendant else "",
+    }
+    for placeholder, value in replacements.items():
+        template = template.replace(placeholder, value)
+    return _ticket_slug(template)
 
 
 class TicketOpenModal(HotReloadAwareModal):
@@ -271,7 +289,7 @@ class TicketTypeSelect(discord.ui.Select):
         )
 
 
-class TicketPanelView(HotReloadAwareView):
+class TicketPanelView(ComponentsV2View):
     def __init__(self, cog: "Ticket", config: dict):
         super().__init__(timeout=None)
         self.add_item(TicketTypeSelect(cog, config))
@@ -375,14 +393,14 @@ class CallSupportButton(discord.ui.Button):
         )
 
 
-class TicketManagerView(HotReloadAwareView):
+class TicketManagerView(ComponentsV2View):
     def __init__(self, cog: "Ticket"):
         super().__init__(timeout=None)
         self.add_item(TicketActionsSelect(cog))
         self.add_item(CallSupportButton(cog))
 
 
-class InactivityWarningView(HotReloadAwareView):
+class InactivityWarningView(ComponentsV2View):
     def __init__(self, cog: "Ticket"):
         super().__init__(timeout=None)
         self.cog = cog
@@ -458,6 +476,7 @@ class Ticket(commands.Cog):
                 guild_id BIGINT NOT NULL,
                 opener_id BIGINT NOT NULL,
                 ticket_type TEXT NOT NULL,
+                ticket_number INTEGER,
                 status TEXT NOT NULL DEFAULT 'open',
                 claimed_by BIGINT,
                 opened_at BIGINT NOT NULL,
@@ -465,6 +484,27 @@ class Ticket(commands.Cog):
                 last_activity_at BIGINT NOT NULL,
                 inactivity_warned INTEGER NOT NULL DEFAULT 0
             )
+            """
+        )
+        await self.pool.execute(
+            "ALTER TABLE hakari_tickets ADD COLUMN IF NOT EXISTS ticket_number INTEGER"
+        )
+        await self.pool.execute(
+            """
+            CREATE TABLE IF NOT EXISTS hakari_ticket_counters (
+                guild_id BIGINT PRIMARY KEY,
+                last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 9999)
+            )
+            """
+        )
+        await self.pool.execute(
+            """
+            INSERT INTO hakari_ticket_counters (guild_id, last_number)
+            SELECT guild_id, LEAST(COUNT(*), 9999)::INTEGER
+            FROM hakari_tickets
+            GROUP BY guild_id
+            HAVING COUNT(*) > 0
+            ON CONFLICT (guild_id) DO NOTHING
             """
         )
         self.bot.add_view(TicketPanelView(self, ticket_config_defaults()))
@@ -524,7 +564,7 @@ class Ticket(commands.Cog):
         panel = self.ticket_config(guild_id)["panel"]
         embed = discord.Embed(
             title=panel["title"],
-            description=panel["description"],
+            description=panel["description"][:3500],
             color=discord.Color.blurple(),
         )
         if panel["image_url"]:
@@ -548,6 +588,12 @@ class Ticket(commands.Cog):
         ]
         if not support_roles:
             raise RuntimeError("Configure ao menos um cargo de suporte no `/menu`.")
+        category_id = self.setting(guild.id, "tickets_category")
+        category = guild.get_channel(int(category_id)) if category_id else None
+        if category_id and not isinstance(category, discord.CategoryChannel):
+            raise RuntimeError(
+                "A categoria configurada para os tickets não existe mais."
+            )
         bot_member = guild.me
         if bot_member is None:
             raise RuntimeError("Não consegui localizar o bot neste servidor.")
@@ -575,89 +621,167 @@ class Ticket(commands.Cog):
                 read_message_history=True,
                 manage_messages=True,
             )
-        channel = await guild.create_text_channel(
-            name=f"ticket-{_ticket_slug(ticket_type['name'])}",
-            overwrites=overwrites,
-            reason=f"Ticket de {opener} ({opener.id})",
+        config = self.ticket_config(guild.id)
+        name_template = self.setting(
+            guild.id, "tickets_channel_name", DEFAULT_TICKET_CHANNEL_NAME
         )
-        now = int(datetime.now(timezone.utc).timestamp())
-        try:
-            await self.pool.execute(
-                """
-                INSERT INTO hakari_tickets (
-                    channel_id, guild_id, opener_id, ticket_type, status,
-                    opened_at, last_activity_at
-                ) VALUES ($1, $2, $3, $4, 'open', $5, $5)
-                """,
-                channel.id,
-                guild.id,
-                opener.id,
-                ticket_type["name"],
-                now,
-            )
-            config = self.ticket_config(guild.id)
-            ticket_embed_config = config["ticket"]
-            roles_text = self.support_mentions(guild.id)
-            title = (
-                ticket_embed_config["title"]
-                .replace("{tipo}", ticket_type["name"])
-                .replace("{usuario}", opener.display_name)
-            )
-            description = (
-                ticket_embed_config["description"]
-                .replace("{tipo}", ticket_type["name"])
-                .replace("{usuario}", opener.mention)
-                .replace("{cargos_suporte}", roles_text)
-            )
-            embed = discord.Embed(
-                title=title[:256] or "Ticket",
-                description=description[:4000] or None,
-                color=discord.Color.blurple(),
-                timestamp=datetime.fromtimestamp(now, timezone.utc),
-            )
-            if ticket_embed_config["image_url"]:
-                embed.set_image(url=ticket_embed_config["image_url"])
-            embed.add_field(name="Tipo de atendimento", value=ticket_type["name"])
-            embed.add_field(
-                name="Equipe de suporte",
-                value=roles_text or "Nenhum cargo configurado",
-                inline=False,
-            )
-            if answers:
-                for label, answer in answers:
+        if not isinstance(name_template, str) or not name_template.strip():
+            name_template = DEFAULT_TICKET_CHANNEL_NAME
+
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                ticket_number = await connection.fetchval(
+                    """
+                    INSERT INTO hakari_ticket_counters (guild_id, last_number)
+                    VALUES ($1, 1)
+                    ON CONFLICT (guild_id) DO UPDATE
+                    SET last_number = LEAST(hakari_ticket_counters.last_number + 1, 9999)
+                    RETURNING last_number
+                    """,
+                    guild.id,
+                )
+                channel = await guild.create_text_channel(
+                    name=_ticket_channel_name(name_template, opener, ticket_number),
+                    overwrites=overwrites,
+                    category=category,
+                    reason=f"Ticket de {opener} ({opener.id})",
+                )
+                now = int(datetime.now(timezone.utc).timestamp())
+                try:
+                    await connection.execute(
+                        """
+                        INSERT INTO hakari_tickets (
+                            channel_id, guild_id, opener_id, ticket_type,
+                            ticket_number, status, opened_at, last_activity_at
+                        ) VALUES ($1, $2, $3, $4, $5, 'open', $6, $6)
+                        """,
+                        channel.id,
+                        guild.id,
+                        opener.id,
+                        ticket_type["name"],
+                        ticket_number,
+                        now,
+                    )
+                    ticket_embed_config = config["ticket"]
+                    roles_text = self.support_mentions(guild.id)
+                    title = (
+                        ticket_embed_config["title"]
+                        .replace("{tipo}", ticket_type["name"])
+                        .replace("{usuario}", opener.display_name)
+                    )
+                    description = (
+                        ticket_embed_config["description"]
+                        .replace("{tipo}", ticket_type["name"])
+                        .replace("{usuario}", opener.mention)
+                        .replace("{cargos_suporte}", roles_text)
+                    )
+                    embed = discord.Embed(
+                        title=title[:256] or "Ticket",
+                        description=description[:1200] or None,
+                        color=discord.Color.blurple(),
+                        timestamp=datetime.fromtimestamp(now, timezone.utc),
+                    )
+                    if ticket_embed_config["image_url"]:
+                        embed.set_image(url=ticket_embed_config["image_url"])
+                    embed.add_field(name="Tipo de atendimento", value=ticket_type["name"])
                     embed.add_field(
-                        name=label[:256],
-                        value=(answer or "*(sem resposta)*")[:1024],
+                        name="Equipe de suporte",
+                        value=roles_text or "Nenhum cargo configurado",
                         inline=False,
                     )
-            embed.set_footer(text=f"Ticket aberto por {opener} · ID {opener.id}")
-            content = f"{opener.mention} {roles_text}".strip()
-            await channel.send(
-                content=content or None,
-                embed=embed,
-                view=TicketManagerView(self),
-                allowed_mentions=discord.AllowedMentions(
-                    users=True, roles=True, everyone=False
-                ),
-            )
-        except BaseException:
-            await channel.delete(reason="Falha ao inicializar ticket")
-            await self.pool.execute(
-                "DELETE FROM hakari_tickets WHERE channel_id = $1", channel.id
-            )
-            raise
+                    if answers:
+                        for label, answer in answers:
+                            embed.add_field(
+                                name=label[:256],
+                                value=(answer or "*(sem resposta)*")[:250],
+                                inline=False,
+                            )
+                    embed.set_footer(text=f"Ticket aberto por {opener} · ID {opener.id}")
+                    content = f"{opener.mention} {roles_text}".strip()
+                    await channel.send(
+                        view=components_v2(
+                            embed,
+                            view=TicketManagerView(self),
+                            content=content or None,
+                        ),
+                        allowed_mentions=discord.AllowedMentions(
+                            users=True, roles=True, everyone=False
+                        ),
+                    )
+                except BaseException:
+                    try:
+                        await channel.delete(reason="Falha ao inicializar ticket")
+                    except (discord.Forbidden, discord.HTTPException) as error:
+                        print(
+                            f"Não foi possível remover canal de ticket incompleto "
+                            f"(guild={guild.id}, channel={channel.id}): "
+                            f"{type(error).__name__}: {error}",
+                            flush=True,
+                        )
+                    raise
         return channel
 
     async def claim_ticket(self, interaction: discord.Interaction) -> None:
         if self.pool is None:
             raise RuntimeError("O banco de tickets ainda não está disponível.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await self.pool.execute(
             "UPDATE hakari_tickets SET claimed_by = $1 WHERE channel_id = $2 AND status = 'open'",
             interaction.user.id,
             interaction.channel_id,
         )
-        await interaction.response.send_message(
+        ticket = await self.get_open_ticket(interaction.channel_id)
+        if (
+            ticket is not None
+            and ticket["ticket_number"] is not None
+            and isinstance(interaction.channel, discord.TextChannel)
+            and interaction.guild is not None
+        ):
+            opener = interaction.guild.get_member(int(ticket["opener_id"]))
+            if opener is None:
+                try:
+                    opener = await interaction.guild.fetch_member(
+                        int(ticket["opener_id"])
+                    )
+                except discord.NotFound:
+                    opener = None
+                except (discord.Forbidden, discord.HTTPException) as error:
+                    print(
+                        f"Não foi possível buscar quem abriu o ticket "
+                        f"(guild={interaction.guild.id}, "
+                        f"user={ticket['opener_id']}): "
+                        f"{type(error).__name__}: {error}",
+                        flush=True,
+                    )
+            if opener is not None:
+                template = self.setting(
+                    interaction.guild.id,
+                    "tickets_channel_name",
+                    DEFAULT_TICKET_CHANNEL_NAME,
+                )
+                if not isinstance(template, str) or not template.strip():
+                    template = DEFAULT_TICKET_CHANNEL_NAME
+                try:
+                    await interaction.channel.edit(
+                        name=_ticket_channel_name(
+                            template,
+                            opener,
+                            int(ticket["ticket_number"]),
+                            interaction.user,
+                        ),
+                        reason=f"Ticket assumido por {interaction.user}",
+                    )
+                except (discord.Forbidden, discord.HTTPException) as error:
+                    print(
+                        f"Não foi possível atualizar o nome do ticket "
+                        f"(channel={interaction.channel_id}, "
+                        f"staff={interaction.user.id}): "
+                        f"{type(error).__name__}: {error}",
+                        flush=True,
+                    )
+        await interaction.followup.send(
             f"{interaction.user.mention} assumiu este ticket.",
+            ephemeral=True,
             allowed_mentions=discord.AllowedMentions(users=True),
         )
 
@@ -755,7 +879,7 @@ class Ticket(commands.Cog):
         if isinstance(log_channel, (discord.TextChannel, discord.Thread)):
             try:
                 await log_channel.send(
-                    embed=embed,
+                    view=components_v2(embed),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
             except (discord.Forbidden, discord.HTTPException) as error:
@@ -923,7 +1047,7 @@ class Ticket(commands.Cog):
         embed.add_field(name="Fechado por", value="Canal removido", inline=True)
         try:
             await log_channel.send(
-                embed=embed,
+                view=components_v2(embed),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except (discord.Forbidden, discord.HTTPException) as error:
@@ -1043,8 +1167,10 @@ class Ticket(commands.Cog):
             )
         try:
             message = await panel_channel.send(
-                embed=self.panel_embed(guild.id),
-                view=TicketPanelView(self, self.ticket_config(guild.id)),
+                view=components_v2(
+                    self.panel_embed(guild.id),
+                    view=TicketPanelView(self, self.ticket_config(guild.id)),
+                ),
             )
         except (discord.Forbidden, discord.HTTPException) as error:
             print(
