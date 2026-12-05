@@ -38,6 +38,17 @@ from .ticket import (
 
 
 DEVELOPER_ID = 1527458278106202245
+MENU_ACCESS_DENIED = (
+    "**ACESSO NEGADO**: Você não tem acesso ao painel de configurações do Hakari."
+)
+MENU_ADMIN_ACCESS_DENIED = (
+    "**ACESSO NEGADO**: Você deve ter a permissão `Administrador` em um dos seus "
+    "cargos para acessar este menu."
+)
+MENU_DEVELOPER_ACCESS_DENIED = (
+    "**ACESSO NEGADO**: Você não tem permissão para acessar configurações internas "
+    "do Hakari. __**NÃO tem como ter essa permissão__, a propósito**."
+)
 RENDER_DEPLOY_HOOK_URL = os.getenv("RENDER_DEPLOY_HOOK_URL", "").strip()
 DEFAULT_GITHUB_REPO_SLUG = "tomatt4/SISTEMAS-HAKARI"
 RANKING_INTRO_DESCRIPTION_MAX_LENGTH = 1500
@@ -2093,7 +2104,7 @@ class AdministratorMenuButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         if not has_native_administrator(interaction):
             return await interaction.response.send_message(
-                "Este menu exige a permissão Administrator nativa do Discord.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
         view = AdministratorToolsView(self.menu, interaction.guild_id)
@@ -2176,7 +2187,7 @@ class DeveloperSectionSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+                MENU_DEVELOPER_ACCESS_DENIED, ephemeral=True
             )
         view: DeveloperToolsView = self.view
         async with view.update_lock:
@@ -2206,7 +2217,7 @@ class DeveloperActionButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+                MENU_DEVELOPER_ACCESS_DENIED, ephemeral=True
             )
         view: DeveloperToolsView = self.view
         if self.action == "leave_server":
@@ -2253,7 +2264,7 @@ class DeveloperLeaveServerModal(HotReloadAwareModal):
             return False
         if interaction.user.id != DEVELOPER_ID:
             await interaction.response.send_message(
-                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+                MENU_DEVELOPER_ACCESS_DENIED, ephemeral=True
             )
             return False
         return True
@@ -2315,7 +2326,7 @@ class DeveloperUnsyncModal(HotReloadAwareModal):
             return False
         if interaction.user.id != DEVELOPER_ID:
             await interaction.response.send_message(
-                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+                MENU_DEVELOPER_ACCESS_DENIED, ephemeral=True
             )
             return False
         return True
@@ -2396,7 +2407,7 @@ class DeveloperRefreshButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+                MENU_DEVELOPER_ACCESS_DENIED, ephemeral=True
             )
         view: DeveloperToolsView = self.view
         await interaction.response.defer()
@@ -2452,7 +2463,7 @@ class DeveloperToolsView(ComponentsV2View):
             return False
         if interaction.user.id != DEVELOPER_ID:
             await interaction.response.send_message(
-                "Este menu é exclusivo do desenvolvedor.", ephemeral=True
+                MENU_DEVELOPER_ACCESS_DENIED, ephemeral=True
             )
             return False
         return True
@@ -3192,7 +3203,7 @@ class AdministratorToolsView(ComponentsV2View):
             return False
         if not has_native_administrator(interaction):
             await interaction.response.send_message(
-                "Este menu exige a permissão Administrator nativa do Discord.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
             return False
@@ -3261,7 +3272,7 @@ class AdministratorModerationModal(HotReloadAwareModal):
             return False
         if not has_native_administrator(interaction):
             await interaction.response.send_message(
-                "Esta ação exige a permissão Administrator nativa do Discord.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
             return False
@@ -3341,7 +3352,7 @@ class AdministratorCreateRoleModal(HotReloadAwareModal):
             return False
         if not has_native_administrator(interaction):
             await interaction.response.send_message(
-                "Esta ação exige a permissão Administrator nativa do Discord.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
             return False
@@ -3410,7 +3421,7 @@ class AdministratorEditRoleModal(HotReloadAwareModal):
             return False
         if not has_native_administrator(interaction):
             await interaction.response.send_message(
-                "Esta ação exige a permissão Administrator nativa do Discord.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
             return False
@@ -3520,7 +3531,7 @@ class AdministratorAutoModModal(HotReloadAwareModal):
             return False
         if not has_native_administrator(interaction):
             await interaction.response.send_message(
-                "Esta ação exige a permissão Administrator nativa do Discord.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
             return False
@@ -3696,7 +3707,7 @@ class AdministratorConfirmationView(ComponentsV2View):
             return False
         if not has_native_administrator(interaction):
             await interaction.response.send_message(
-                "Esta ação exige a permissão Administrator nativa do Discord.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
             return False
@@ -4725,7 +4736,7 @@ class Menu(commands.Cog):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.guild_id is None or not self.can_access(interaction.user.id, interaction.guild_id):
             await interaction.response.send_message(
-                "Você não tem permissão para acessar o painel neste servidor.",
+                MENU_ACCESS_DENIED,
                 ephemeral=True,
             )
             return False
@@ -4987,7 +4998,7 @@ class Menu(commands.Cog):
     async def menu_command(self, interaction: discord.Interaction) -> None:
         if not self.can_access(interaction.user.id, interaction.guild_id):
             return await interaction.response.send_message(
-                "**ACESSO NEGADO**: Você não tem acesso ao painel de configurações do Hakari.",
+                MENU_ACCESS_DENIED,
                 ephemeral=True,
             )
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -5006,13 +5017,12 @@ class Menu(commands.Cog):
         description="Abre o menu administrativo do servidor",
     )
     @app_commands.guild_only()
-    @app_commands.checks.has_permissions(administrator=True)
     async def administrator_menu_command(
         self, interaction: discord.Interaction
     ) -> None:
         if not has_native_administrator(interaction):
             return await interaction.response.send_message(
-                "**ACESSO NEGADO**: Você deve ter a permissão `Administrador` em um dos seus cargos para acessar este menu.",
+                MENU_ADMIN_ACCESS_DENIED,
                 ephemeral=True,
             )
         view = AdministratorToolsView(self, interaction.guild_id)
@@ -5031,7 +5041,7 @@ class Menu(commands.Cog):
     ) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "**ACESSO NEGADO**: Você não tem permissão para acessar configurações internas do Hakari. __**NÃO tem como ter essa permissão__, a propósito**.",
+                MENU_DEVELOPER_ACCESS_DENIED,
                 ephemeral=True,
             )
         if interaction.guild is None:
