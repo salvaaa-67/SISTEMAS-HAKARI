@@ -39,15 +39,15 @@ from .ticket import (
 
 DEVELOPER_ID = 1527458278106202245
 MENU_ACCESS_DENIED = (
-    "**ACESSO NEGADO**: Você não tem acesso ao painel de configurações do Hakari."
+    "**ACESSO NEGADO**: Você não tem acesso ao painel de configurações do Hakari. Obtenha a permissão pedindo para que alguém que possa acessar ele te dar permissão."
 )
 MENU_ADMIN_ACCESS_DENIED = (
     "**ACESSO NEGADO**: Você deve ter a permissão `Administrador` em um dos seus "
-    "cargos para acessar este menu."
+    "cargos para acessar este menu. Suba de cargo na Hierarquia até atingir um que tenha."
 )
 MENU_DEVELOPER_ACCESS_DENIED = (
     "**ACESSO NEGADO**: Você não tem permissão para acessar configurações internas "
-    "do Hakari. __**NÃO tem como ter essa permissão__, a propósito**."
+    "do Hakari. **É IMPOSSÍVEL obter essa permissão**."
 )
 RENDER_DEPLOY_HOOK_URL = os.getenv("RENDER_DEPLOY_HOOK_URL", "").strip()
 DEFAULT_GITHUB_REPO_SLUG = "tomatt4/SISTEMAS-HAKARI"
