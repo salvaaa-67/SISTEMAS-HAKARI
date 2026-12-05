@@ -408,6 +408,22 @@ class Tellonym(commands.Cog):
             raise ValueError(f"Configure {label} em `/menu` antes de usar Tellonym.")
         return channel
 
+    def get_staff_roles(self, guild: discord.Guild) -> list[discord.Role]:
+        menu = self.menu or self.bot.get_cog("Menu")
+        if menu is None:
+            raise ValueError("O menu de configuração ainda não está disponível.")
+        role_ids = menu.get_value(guild.id, "tellonym_staff_roles", [])
+        if not isinstance(role_ids, list):
+            raise ValueError("A configuração dos cargos staff está inválida.")
+        roles = []
+        for role_id in role_ids:
+            if not isinstance(role_id, int) or isinstance(role_id, bool):
+                raise ValueError("A configuração dos cargos staff está inválida.")
+            role = guild.get_role(role_id)
+            if role is not None:
+                roles.append(role)
+        return roles
+
     async def resolve_recipient(
         self,
         guild: discord.Guild,
@@ -603,6 +619,17 @@ class Tellonym(commands.Cog):
             value=str(recipient.id) if recipient else "Ninguém foi mencionado",
         )
         embed.set_image(url=f"attachment://{TELLONYM_IMAGE_NAME}")
+        try:
+            staff_roles = self.get_staff_roles(guild)
+        except ValueError as error:
+            LOGGER.error("Não foi possível carregar os cargos de análise: %s", error)
+            await interaction.followup.send(
+                "Não consegui carregar os cargos de staff configurados. "
+                "Verifique a configuração do Tellonym no `/menu`.",
+                ephemeral=True,
+            )
+            return
+
         review = TellonymReviewView(
             self,
             guild_id=guild.id,
@@ -614,9 +641,18 @@ class Tellonym(commands.Cog):
         )
         try:
             review.message_object = await review_channel.send(
-                view=components_v2(embed, view=review),
+                view=components_v2(
+                    embed,
+                    view=review,
+                    content=" ".join(role.mention for role in staff_roles) or None,
+                ),
                 file=discord.File(BytesIO(image_bytes), filename=TELLONYM_IMAGE_NAME),
-                allowed_mentions=discord.AllowedMentions.none(),
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False,
+                    users=False,
+                    roles=staff_roles,
+                    replied_user=False,
+                ),
             )
         except discord.HTTPException:
             LOGGER.exception("Falha ao enviar Tellonym para análise.")

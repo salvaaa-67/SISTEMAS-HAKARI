@@ -346,10 +346,15 @@ SETTINGS = {
     },
     "tellonym": {
         "label": "Tellonym",
-        "description": "Escolha onde os Tellonyms serão publicados e enviados para análise.",
+        "description": (
+            "Escolha os canais dos Tellonyms e os cargos de staff mencionados "
+            "quando houver uma análise. Os cargos precisam ser mencionáveis ou "
+            "o bot precisa da permissão Mencionar @everyone."
+        ),
         "items": {
             "tellonym_channel": ("Canal de publicação", "channel"),
             "tellonym_review_channel": ("Canal de análise da equipe", "channel"),
+            "tellonym_staff_roles": ("Cargos staff para ping na análise", "roles"),
         },
     },
     "roblox": {
