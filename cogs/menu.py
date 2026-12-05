@@ -4643,28 +4643,23 @@ class Menu(commands.Cog):
 
     def overview_embed(self, guild: discord.Guild) -> discord.Embed:
         embed = discord.Embed(
-            title="salve salve meu cria, tudo na paz? vai querer configurar o que pro Hakari hoje?",
+            title="menu configurativo do hakari.",
             description=(
-                "encontrou um b.o no bot? chame o [Salvador](https://discord.com/users/1344736884089426022)"
+                "encontrou um b.o no bot? chame o [asta](https://discord.com/users/1477463822607323197)"
             ),
-            color=discord.Color.blurple(),
+            color=0x010101,
         )
         embed.add_field(
-            name="Veja algumas sugestões:",
+            name="Hakari e suas funcionalidades:",
             value=(
-                "1. **Instagram**\n"
-                "configure o Insta no seu servidor!\n"
-                "2. **Avatar Roblox**\n"
-                "configure o módulo de mostrar avatares Roblox!\n"
-                "3. **E muito mais está por vir...**\n"
-                "mas você tem que ter paciência hein! **fazer um bot Discord NÃO é fácil.**"
+                "Hakari é um bot do Discord feito em Python por Asta, onde seu propósito foca em ser um bot all-in-one(tudo em um). Ele tem vários sistemas, seja de moderação, diversão, IA e etc!"
             ),
             inline=False,
         )
         embed.add_field(
-            name="Website",
+            name="Asta",
             value=(
-                "Conheça o site oficial com mais informações sobre o bot."
+                "Asta é o Desenvolvedor do bot. Atualmente tendo 16 anos, ele possui conhecimento grande na área de desenvolvimento de bots no Discord, e o Hakari é o MAIOR projeto de programação dele."
             ),
             inline=False,
         )
@@ -4992,7 +4987,7 @@ class Menu(commands.Cog):
     async def menu_command(self, interaction: discord.Interaction) -> None:
         if not self.can_access(interaction.user.id, interaction.guild_id):
             return await interaction.response.send_message(
-                "Você não tem permissão para acessar o painel neste servidor.",
+                "**ACESSO NEGADO**: Você não tem acesso ao painel de configurações do Hakari.",
                 ephemeral=True,
             )
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -5017,7 +5012,7 @@ class Menu(commands.Cog):
     ) -> None:
         if not has_native_administrator(interaction):
             return await interaction.response.send_message(
-                "Este menu exige a permissão Administrator nativa do Discord.",
+                "**ACESSO NEGADO**: Você deve ter a permissão `Administrador` em um dos seus cargos para acessar este menu.",
                 ephemeral=True,
             )
         view = AdministratorToolsView(self, interaction.guild_id)
@@ -5036,7 +5031,7 @@ class Menu(commands.Cog):
     ) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "Este menu é exclusivo do desenvolvedor.",
+                "**ACESSO NEGADO**: Você não tem permissão para acessar configurações internas do Hakari. __**NÃO tem como ter essa permissão__, a propósito**.",
                 ephemeral=True,
             )
         if interaction.guild is None:
@@ -5060,7 +5055,7 @@ class Menu(commands.Cog):
     async def sync_command(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != DEVELOPER_ID:
             return await interaction.response.send_message(
-                "Somente o desenvolvedor pode atualizar os comandos.", ephemeral=True
+                "Achou mesmo que poderia usar essa interação só porque conseguiu acessar o menu de Desenvolvedor?", ephemeral=True
             )
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
