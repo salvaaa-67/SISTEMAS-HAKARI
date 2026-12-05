@@ -8,30 +8,180 @@ from discord.ext import commands
 from discord import app_commands
 
 from .components_v2 import ComponentsV2View, components_v2
+from .menu import MENU_WEBSITE_URL
 
 log = logging.getLogger(__name__)
 
 
-class HelpPager(ComponentsV2View):
-    def __init__(self, pages: list[str]) -> None:
+class HelpSectionSelect(discord.ui.Select):
+    def __init__(self, selected_section: str | None = None) -> None:
+        options = [
+            discord.SelectOption(
+                label="Comandos",
+                value="commands",
+                description="Veja os comandos slash disponíveis.",
+                default=selected_section == "commands",
+            ),
+            discord.SelectOption(
+                label="Menus",
+                value="menus",
+                description="Conheça os menus do Hakari.",
+                default=selected_section == "menus",
+            ),
+            discord.SelectOption(
+                label="Sobre o Hakari",
+                value="about",
+                description="Saiba mais sobre o bot.",
+                default=selected_section == "about",
+            ),
+            discord.SelectOption(
+                label="Site",
+                value="site",
+                description="Acesse o site oficial do Hakari.",
+                default=selected_section == "site",
+            ),
+        ]
+        super().__init__(
+            placeholder="Escolha uma seção da ajuda",
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: HelpView = self.view
+        await view.show_section(interaction, self.values[0])
+
+
+class HelpView(ComponentsV2View):
+    def __init__(self, bot: commands.Bot) -> None:
         super().__init__(timeout=180)
-        self.pages = pages
+        self.bot = bot
+        self.selected_section: str | None = None
         self.page_index = 0
-        self.previous_button = discord.ui.Button(
+        self.command_pages = self._build_command_pages()
+        self.rebuild()
+
+    def _build_command_pages(self) -> list[str]:
+        entries: list[str] = []
+
+        def add_command(
+            command: app_commands.Command | app_commands.Group,
+            parent: str = "",
+        ) -> None:
+            qualified_name = f"{parent} {command.name}".strip()
+            if isinstance(command, app_commands.Group):
+                for child in command.commands:
+                    add_command(child, qualified_name)
+                return
+            entries.append(
+                f"`/{qualified_name}` — {command.description or 'Sem descrição'}"
+            )
+
+        for command in self.bot.tree.get_commands():
+            if isinstance(command, (app_commands.Command, app_commands.Group)):
+                add_command(command)
+
+        pages: list[str] = []
+        current = "# Comandos ativos e sincronizados\n\n"
+        for entry in sorted(entries):
+            if len(current) + len(entry) + 1 > 3500:
+                pages.append(current.rstrip())
+                current = "# Comandos ativos e sincronizados (continuação)\n\n"
+            current += entry + "\n"
+        if current.strip() != "# Comandos ativos e sincronizados":
+            pages.append(current.rstrip())
+        return pages or ["# Comandos ativos e sincronizados\n\nNenhum comando disponível."]
+
+    def embed(self) -> discord.Embed:
+        if self.selected_section == "commands":
+            description = self.command_pages[self.page_index]
+            title = "Comandos do Hakari"
+        elif self.selected_section == "menus":
+            title = "Menus do Hakari"
+            description = (
+                "**`/menu`**\n"
+                "Abre o painel de configuração do servidor. O acesso é do dono "
+                "do servidor, do desenvolvedor ou de usuários autorizados por eles.\n\n"
+                "**`/menu_admin`**\n"
+                "Abre ferramentas administrativas, como ações de moderação, "
+                "gerenciamento de cargos e regras do AutoMod. Exige a permissão "
+                "Administrador nativa do Discord.\n\n"
+                "**`/menu_dev`**\n"
+                "Abre ferramentas internas de monitoramento e gerenciamento do "
+                "Hakari. É exclusivo do desenvolvedor."
+            )
+        elif self.selected_section == "about":
+            title = "Sobre o Hakari"
+            description = (
+                "O Hakari é um bot multifuncional para Discord, criado para reunir "
+                "recursos de moderação, administração de servidor, utilidades e "
+                "diversão em um só lugar. Seu intuito é facilitar o gerenciamento "
+                "da comunidade e oferecer ferramentas úteis para os seus membros."
+            )
+        elif self.selected_section == "site":
+            title = "Site do Hakari"
+            description = (
+                f"[Acesse o site oficial do Hakari]({MENU_WEBSITE_URL})\n\n"
+                "O link do site também está disponível no perfil do desenvolvedor "
+                "do bot."
+            )
+        else:
+            title = "Ajuda do Hakari"
+            description = (
+                "Use o seletor abaixo para consultar os comandos disponíveis, "
+                "entender os menus do bot, conhecer o Hakari ou abrir o site oficial."
+            )
+
+        return discord.Embed(
+            title=title,
+            description=description,
+            color=discord.Color.blurple(),
+        )
+
+    def rebuild(self) -> None:
+        self.clear_items()
+        self.add_item(HelpSectionSelect(self.selected_section))
+
+        previous_button = discord.ui.Button(
             label="Anterior",
             style=discord.ButtonStyle.secondary,
-            disabled=True,
+            disabled=(
+                self.selected_section != "commands" or self.page_index == 0
+            ),
+            row=1,
         )
-        self.next_button = discord.ui.Button(
+        next_button = discord.ui.Button(
             label="Próxima",
             style=discord.ButtonStyle.primary,
-            disabled=len(pages) <= 1,
+            disabled=(
+                self.selected_section != "commands"
+                or self.page_index >= len(self.command_pages) - 1
+            ),
+            row=1,
         )
-        self.previous_button.callback = self.previous_page
-        self.next_button.callback = self.next_page
-        self.add_item(self.previous_button)
-        self.add_item(self.next_button)
-        self.set_message(content=self.pages[0])
+        previous_button.callback = self.previous_page
+        next_button.callback = self.next_page
+        self.add_item(previous_button)
+        self.add_item(next_button)
+        if self.selected_section == "site":
+            self.add_item(
+                discord.ui.Button(
+                    label="Abrir site",
+                    url=MENU_WEBSITE_URL,
+                    row=1,
+                )
+            )
+        self.set_message(self.embed())
+
+    async def show_section(
+        self, interaction: discord.Interaction, section: str
+    ) -> None:
+        self.selected_section = section
+        self.page_index = 0
+        self.rebuild()
+        await interaction.response.edit_message(view=self)
 
     async def previous_page(self, interaction: discord.Interaction) -> None:
         await self.change_page(interaction, -1)
@@ -42,10 +192,10 @@ class HelpPager(ComponentsV2View):
     async def change_page(
         self, interaction: discord.Interaction, offset: int
     ) -> None:
-        self.page_index = (self.page_index + offset) % len(self.pages)
-        self.previous_button.disabled = self.page_index == 0
-        self.next_button.disabled = self.page_index == len(self.pages) - 1
-        self.set_message(content=self.pages[self.page_index])
+        self.page_index = (
+            self.page_index + offset
+        ) % len(self.command_pages)
+        self.rebuild()
         await interaction.response.edit_message(view=self)
 
 
@@ -250,87 +400,6 @@ class Utilities(commands.Cog):
         minutes, seconds = divmod(remainder, 60)
         return f"{days}d {hours}h {minutes}min {seconds}s"
 
-    def _help_pages(self) -> list[str]:
-        category_names = {
-            "Admin": "Moderação",
-            "Relationship": "Utilidades",
-            "ServerInfo": "Servidor",
-            "UserInfo": "Usuários",
-            "Utilities": "Utilidades",
-            "AFK": "Utilidades",
-        }
-        groups: dict[str, list[str]] = {}
-        hybrid_names: set[str] = set()
-        prefix = self.bot.command_prefix
-        if not isinstance(prefix, str):
-            prefix = prefix[0] if prefix else ","
-
-        for command in sorted(self.bot.commands, key=lambda item: item.name):
-            if command.hidden:
-                continue
-            category = category_names.get(command.cog_name or "", command.cog_name or "Outros")
-            description = (
-                command.help
-                or getattr(getattr(command, "app_command", None), "description", None)
-                or "Sem descrição"
-            )
-            slash = getattr(command, "app_command", None)
-            suffix = f" · `/{command.qualified_name}`" if slash is not None else ""
-            groups.setdefault(category, []).append(
-                f"`{prefix}{command.qualified_name}`{suffix} — {description}"
-            )
-            if slash is not None:
-                hybrid_names.add(command.qualified_name)
-
-        def add_app_commands(
-            command: app_commands.Command | app_commands.Group,
-            parent: str = "",
-        ) -> None:
-            qualified_name = f"{parent} {command.name}".strip()
-            if isinstance(command, app_commands.Group):
-                for child in command.commands:
-                    add_app_commands(child, qualified_name)
-                return
-            if qualified_name in hybrid_names:
-                return
-            binding = getattr(command, "binding", None)
-            cog_name = type(binding).__name__ if binding is not None else ""
-            category = category_names.get(cog_name, cog_name or "Comandos de barra")
-            description = command.description or "Sem descrição"
-            groups.setdefault(category, []).append(
-                f"`/{qualified_name}` — {description}"
-            )
-
-        for command in self.bot.tree.get_commands():
-            if isinstance(command, (app_commands.Command, app_commands.Group)):
-                add_app_commands(command)
-
-        sections = [
-            f"## {category}\n" + "\n".join(sorted(lines))
-            for category, lines in sorted(groups.items())
-        ]
-        pages: list[str] = []
-        current = "# Ajuda do bot\n"
-        for section in sections:
-            if len(current) + len(section) + 2 > 3500:
-                if current.strip() != "# Ajuda do bot":
-                    pages.append(current.rstrip())
-                current = "# Ajuda do bot\n"
-            if len(current) + len(section) + 2 > 3500:
-                lines = section.splitlines()
-                header = lines[0]
-                current += header + "\n"
-                for line in lines[1:]:
-                    if len(current) + len(line) + 1 > 3500:
-                        pages.append(current.rstrip())
-                        current = "# Ajuda do bot (continuação)\n" + header + "\n"
-                    current += line + "\n"
-            else:
-                current += section + "\n\n"
-        if current.strip() != "# Ajuda do bot":
-            pages.append(current.rstrip())
-        return pages or ["# Ajuda do bot\nNenhum comando disponível."]
-
     @commands.command(name="ping")
     async def ping_prefix(self, ctx):
         """Exibe a latência da API do Discord (prefixo)"""
@@ -522,7 +591,7 @@ class Utilities(commands.Cog):
 
     @commands.hybrid_command(name="ajuda", description="Exibe todos os comandos separados por categoria")
     async def ajuda(self, ctx: commands.Context) -> None:
-        await ctx.send(view=HelpPager(self._help_pages()))
+        await ctx.send(view=HelpView(self.bot))
 
     @commands.hybrid_command(name="ship", description="Calcula a compatibilidade de duas pessoas")
     async def ship(

@@ -205,7 +205,7 @@ FISH_PUBLIC_VOICE_SPECS = (
 )
 
 FALLBACK_MENU_BANNER = "https://i.postimg.cc/nLzpKqVN/439b1148bd09f66899575c18615bba37.jpg"
-MENU_WEBSITE_URL = "https://hakaribot.onrender.com"
+MENU_WEBSITE_URL = "https://sistemas-hakari-1exv.onrender.com/"
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "data" / "guild_config.json"
 WELCOME_ASSETS_DIR = CONFIG_PATH.parent / "welcome_assets"
 MODULES = {
