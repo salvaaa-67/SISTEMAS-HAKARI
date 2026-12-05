@@ -344,6 +344,14 @@ SETTINGS = {
             "quotes_style": ("Estilo da imagem", "quotes_style"),
         },
     },
+    "tellonym": {
+        "label": "Tellonym",
+        "description": "Escolha onde os Tellonyms serão publicados e enviados para análise.",
+        "items": {
+            "tellonym_channel": ("Canal de publicação", "channel"),
+            "tellonym_review_channel": ("Canal de análise da equipe", "channel"),
+        },
+    },
     "roblox": {
         "label": "Avatares Roblox",
         "description": "Escolha o canal onde os avatares consultados serão publicados.",
@@ -1309,6 +1317,7 @@ class ChannelSettingSelect(discord.ui.ChannelSelect):
             "levels": "Selecione o canal para enviar os níveis",
             "tickets": "Selecione um canal de texto",
             "security": "Selecione o canal de alertas de segurança",
+            "tellonym": "Selecione um canal de publicação ou análise",
         }.get(view.category, "Selecione o canal deste módulo")
         super().__init__(
             placeholder=placeholder,
