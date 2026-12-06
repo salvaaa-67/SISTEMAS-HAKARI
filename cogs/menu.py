@@ -1073,9 +1073,7 @@ class TicketSelectMenuModal(HotReloadAwareModal):
             label=None,
             style=discord.TextStyle.paragraph,
             placeholder=(
-                "Uma opção por linha, até 5.\n"
-                "A opção 1 é obrigatória; as demais são opcionais.\n"
-                "Ex.: Suporte | Ajuda com o servidor"
+                "Uma por linha: Nome | descrição. Opção 1 obrigatória; 2-5 opcionais."
             ),
             max_length=1000,
             required=True,
