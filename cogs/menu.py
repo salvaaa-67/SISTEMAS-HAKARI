@@ -829,6 +829,32 @@ class TextSettingModal(HotReloadAwareModal):
         )
 
 
+class TicketPanelModalTextInput(discord.ui.TextInput):
+    def to_component_dict(self) -> dict:
+        payload = super().to_component_dict()
+        payload.pop("label", None)
+        return payload
+
+
+async def send_ticket_panel_modal(
+    interaction: discord.Interaction, modal: discord.ui.Modal
+) -> None:
+    try:
+        await interaction.response.send_modal(modal)
+    except discord.HTTPException as error:
+        print(
+            "Não foi possível abrir o formulário do painel de tickets: "
+            f"{type(error).__name__}: {error}",
+            flush=True,
+        )
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                "Não consegui abrir o formulário de tickets. "
+                "O erro foi registrado no console.",
+                ephemeral=True,
+            )
+
+
 class TicketPanelEmbedModal(HotReloadAwareModal):
     def __init__(self, menu: "Menu", guild_id: int):
         super().__init__(title="Editar embed do painel")
@@ -838,21 +864,21 @@ class TicketPanelEmbedModal(HotReloadAwareModal):
             menu.get_value(guild_id, "tickets_config", ticket_config_defaults())
         )
         panel = config["panel"]
-        self.title_input = discord.ui.TextInput(
-            label="Título",
+        self.title_input = TicketPanelModalTextInput(
+            label=None,
             default=panel["title"][:256],
             max_length=256,
             required=True,
         )
-        self.description_input = discord.ui.TextInput(
-            label="Descrição",
+        self.description_input = TicketPanelModalTextInput(
+            label=None,
             style=discord.TextStyle.paragraph,
             default=panel["description"][:3500],
             max_length=3500,
             required=True,
         )
-        self.footer_input = discord.ui.TextInput(
-            label="Footer",
+        self.footer_input = TicketPanelModalTextInput(
+            label=None,
             default=panel["footer"][:1024] or None,
             max_length=1024,
             required=False,
@@ -929,25 +955,34 @@ class TicketButtonModal(HotReloadAwareModal):
         super().__init__(title="Adicionar botão ao painel")
         self.menu = menu
         self.guild_id = guild_id
-        self.name_input = discord.ui.TextInput(
-            label="Nome do botão",
+        self.name_input = TicketPanelModalTextInput(
+            label=None,
             max_length=80,
             required=True,
         )
-        self.emoji_input = discord.ui.TextInput(
-            label="Emoji (opcional)",
+        self.emoji_input = TicketPanelModalTextInput(
+            label=None,
             max_length=100,
             required=False,
         )
-        self.color_input = discord.ui.TextInput(
-            label="Cor: Vermelho, Verde, Azul ou Cinza",
+        self.color_input = TicketPanelModalTextInput(
+            label=None,
             placeholder="Cinza",
             max_length=20,
             required=False,
         )
-        self.add_item(self.name_input)
-        self.add_item(self.emoji_input)
-        self.add_item(self.color_input)
+        self.add_item(
+            discord.ui.Label(text="Nome do botão", component=self.name_input)
+        )
+        self.add_item(
+            discord.ui.Label(text="Emoji (opcional)", component=self.emoji_input)
+        )
+        self.add_item(
+            discord.ui.Label(
+                text="Cor: Vermelho, Verde, Azul ou Cinza",
+                component=self.color_input,
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -988,12 +1023,16 @@ class TicketButtonRemoveModal(HotReloadAwareModal):
         super().__init__(title="Remover botão do painel")
         self.menu = menu
         self.guild_id = guild_id
-        self.name_input = discord.ui.TextInput(
-            label="Nome exato do botão",
+        self.name_input = TicketPanelModalTextInput(
+            label=None,
             max_length=80,
             required=True,
         )
-        self.add_item(self.name_input)
+        self.add_item(
+            discord.ui.Label(
+                text="Nome exato do botão", component=self.name_input
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1025,13 +1064,13 @@ class TicketSelectMenuModal(HotReloadAwareModal):
         super().__init__(title="Adicionar Select Menu")
         self.menu = menu
         self.guild_id = guild_id
-        self.name_input = discord.ui.TextInput(
-            label="Nome do Select Menu",
+        self.name_input = TicketPanelModalTextInput(
+            label=None,
             max_length=100,
             required=True,
         )
-        self.options_input = discord.ui.TextInput(
-            label="Opções 1 a 5: nome | descrição",
+        self.options_input = TicketPanelModalTextInput(
+            label=None,
             style=discord.TextStyle.paragraph,
             placeholder=(
                 "Uma opção por linha, até 5.\n"
@@ -1041,8 +1080,17 @@ class TicketSelectMenuModal(HotReloadAwareModal):
             max_length=1000,
             required=True,
         )
-        self.add_item(self.name_input)
-        self.add_item(self.options_input)
+        self.add_item(
+            discord.ui.Label(
+                text="Nome do Select Menu", component=self.name_input
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text="Opções 1 a 5: nome | descrição",
+                component=self.options_input,
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1085,12 +1133,16 @@ class TicketSelectMenuRemoveModal(HotReloadAwareModal):
         super().__init__(title="Remover Select Menu")
         self.menu = menu
         self.guild_id = guild_id
-        self.name_input = discord.ui.TextInput(
-            label="Nome exato do Select Menu",
+        self.name_input = TicketPanelModalTextInput(
+            label=None,
             max_length=100,
             required=True,
         )
-        self.add_item(self.name_input)
+        self.add_item(
+            discord.ui.Label(
+                text="Nome exato do Select Menu", component=self.name_input
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1153,7 +1205,7 @@ class TicketPanelActionSelect(discord.ui.Select):
             modal = TicketSelectMenuModal(self.menu, self.guild_id)
         else:
             modal = TicketSelectMenuRemoveModal(self.menu, self.guild_id)
-        await interaction.response.send_modal(modal)
+        await send_ticket_panel_modal(interaction, modal)
 
 
 class WelcomeTextModal(HotReloadAwareModal):
@@ -2227,9 +2279,14 @@ class TicketPanelEmbedButton(discord.ui.Button):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: MenuView = self.view
-        await interaction.response.send_modal(
-            TicketPanelEmbedModal(view.menu, interaction.guild_id)
-        )
+        try:
+            modal = TicketPanelEmbedModal(view.menu, interaction.guild_id)
+        except ValueError as error:
+            return await interaction.response.send_message(
+                f"A configuração atual do painel é inválida: {error}",
+                ephemeral=True,
+            )
+        await send_ticket_panel_modal(interaction, modal)
 
 
 class TicketPanelButtonsButton(discord.ui.Button):
