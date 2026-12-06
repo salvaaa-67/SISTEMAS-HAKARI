@@ -500,13 +500,14 @@ class TicketActionsSelect(discord.ui.Select):
             return await interaction.response.send_message(
                 "Esta ação só pode ser usada no servidor.", ephemeral=True
             )
+        await interaction.response.defer(ephemeral=True, thinking=True)
         ticket = await self.cog.get_open_ticket(interaction.channel_id)
         if ticket is None:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Este canal não está registrado como ticket aberto.", ephemeral=True
             )
         if not self.cog.can_manage_ticket(interaction.user, interaction.guild.id):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Somente a equipe de suporte configurada ou um administrador "
                 "pode usar o Painel do Ticket.",
                 ephemeral=True,
@@ -515,7 +516,6 @@ class TicketActionsSelect(discord.ui.Select):
         if action == "claim":
             await self.cog.claim_ticket(interaction)
         elif action == "close":
-            await interaction.response.defer(ephemeral=True, thinking=True)
             try:
                 await self.cog.close_ticket(
                     interaction.channel, ticket, interaction.user
@@ -526,7 +526,6 @@ class TicketActionsSelect(discord.ui.Select):
                 )
             await interaction.followup.send("Ticket fechado.", ephemeral=True)
         else:
-            await interaction.response.defer(ephemeral=True, thinking=True)
             await self.cog.moderate_opener(interaction, ticket, action)
 
 
@@ -545,25 +544,42 @@ class CallSupportButton(discord.ui.Button):
             return await interaction.response.send_message(
                 "Esta ação só pode ser usada no servidor.", ephemeral=True
             )
+        await interaction.response.defer(ephemeral=True, thinking=True)
         ticket = await self.cog.get_open_ticket(interaction.channel_id)
         if ticket is None:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Este canal não está registrado como ticket aberto.", ephemeral=True
             )
         if interaction.user.id != int(ticket["opener_id"]):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Somente quem abriu o ticket pode chamar os atendentes.",
                 ephemeral=True,
             )
         mentions = self.cog.support_mentions(interaction.guild.id)
         if not mentions:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Nenhum cargo de suporte está configurado.", ephemeral=True
             )
-        await interaction.response.send_message(
-            f"{mentions} — atendimento solicitado em {interaction.channel.mention}.",
-            allowed_mentions=discord.AllowedMentions(roles=True, users=False),
-        )
+        if not isinstance(interaction.channel, discord.TextChannel):
+            return await interaction.followup.send(
+                "Não consegui localizar o canal do ticket.", ephemeral=True
+            )
+        try:
+            await interaction.channel.send(
+                f"{mentions} — atendimento solicitado em {interaction.channel.mention}.",
+                allowed_mentions=discord.AllowedMentions(roles=True, users=False),
+            )
+        except (discord.Forbidden, discord.HTTPException) as error:
+            print(
+                f"Não foi possível chamar a equipe de suporte "
+                f"(channel={interaction.channel_id}, user={interaction.user.id}): "
+                f"{type(error).__name__}: {error}",
+                flush=True,
+            )
+            return await interaction.followup.send(
+                f"Não consegui chamar os atendentes: {error}", ephemeral=True
+            )
+        await interaction.followup.send("Atendentes chamados.", ephemeral=True)
 
 
 class TicketManagerView(ComponentsV2View):
@@ -588,20 +604,21 @@ class InactivityWarningView(ComponentsV2View):
     ) -> None:
         if _button.disabled:
             return
+        await interaction.response.defer()
         ticket = await self.cog.get_open_ticket(interaction.channel_id)
         if ticket is None:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Este ticket já foi fechado.", ephemeral=True
             )
-        await interaction.response.defer()
         try:
             await self.cog.close_ticket(
                 interaction.channel, ticket, interaction.user
             )
         except (discord.Forbidden, discord.HTTPException, RuntimeError) as error:
-            await interaction.followup.send(
+            return await interaction.followup.send(
                 f"Não consegui fechar o ticket: {error}", ephemeral=True
             )
+        await interaction.followup.send("Ticket fechado.", ephemeral=True)
 
     @discord.ui.button(
         label="Não fechar",
@@ -935,7 +952,6 @@ class Ticket(commands.Cog):
     async def claim_ticket(self, interaction: discord.Interaction) -> None:
         if self.pool is None:
             raise RuntimeError("O banco de tickets ainda não está disponível.")
-        await interaction.response.defer(ephemeral=True, thinking=True)
         await self.pool.execute(
             "UPDATE hakari_tickets SET claimed_by = $1 WHERE channel_id = $2 AND status = 'open'",
             interaction.user.id,
@@ -1376,6 +1392,7 @@ class Ticket(commands.Cog):
                 "Configure um canal de texto para o painel no `/menu`.",
                 ephemeral=True,
             )
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             message = await panel_channel.send(
                 view=components_v2(
@@ -1389,10 +1406,10 @@ class Ticket(commands.Cog):
                 f"{type(error).__name__}: {error}",
                 flush=True,
             )
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Não consegui publicar o painel: {error}", ephemeral=True
             )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Painel publicado em {message.jump_url}", ephemeral=True
         )
 

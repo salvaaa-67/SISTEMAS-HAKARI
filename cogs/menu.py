@@ -868,6 +868,7 @@ class TicketPanelEmbedModal(HotReloadAwareModal):
         self.add_item(discord.ui.Label(text="Foto", component=self.image_upload))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         config = validate_ticket_config(
             self.menu.get_value(
                 self.guild_id, "tickets_config", ticket_config_defaults()
@@ -878,14 +879,14 @@ class TicketPanelEmbedModal(HotReloadAwareModal):
         panel["description"] = self.description_input.value.strip()
         panel["footer"] = self.footer_input.value.strip()
         if not panel["title"] or not panel["description"]:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Título e descrição não podem ficar vazios.", ephemeral=True
             )
         panel_text = f"# {panel['title']}\n\n{panel['description']}"
         if panel["footer"]:
             panel_text += f"\n\n-# {panel['footer']}"
         if len(panel_text) > 4000:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "O conteúdo total do painel ultrapassa 4.000 caracteres. "
                 "Reduza o título, a descrição ou o footer.",
                 ephemeral=True,
@@ -900,12 +901,12 @@ class TicketPanelEmbedModal(HotReloadAwareModal):
                     and not attachment.content_type.startswith("image/")
                 )
             ):
-                return await interaction.response.send_message(
+                return await interaction.followup.send(
                     "Envie uma imagem PNG, JPG, WEBP ou GIF.",
                     ephemeral=True,
                 )
             if attachment.size > 8 * 1024 * 1024:
-                return await interaction.response.send_message(
+                return await interaction.followup.send(
                     "A foto deve ter no máximo 8 MB.",
                     ephemeral=True,
                 )
@@ -913,11 +914,11 @@ class TicketPanelEmbedModal(HotReloadAwareModal):
         try:
             config = validate_ticket_config(config)
         except ValueError as error:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Não foi possível salvar a embed: {error}", ephemeral=True
             )
         await self.menu.set_value(self.guild_id, "tickets_config", config)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "Embed do painel salva. O próximo painel publicado usará as alterações.",
             ephemeral=True,
         )
@@ -949,6 +950,7 @@ class TicketButtonModal(HotReloadAwareModal):
         self.add_item(self.color_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         config = validate_ticket_config(
             self.menu.get_value(
                 self.guild_id, "tickets_config", ticket_config_defaults()
@@ -956,7 +958,7 @@ class TicketButtonModal(HotReloadAwareModal):
         )
         color = self.color_input.value.strip().casefold() or "cinza"
         if color not in {"vermelho", "verde", "azul", "cinza"}:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "A cor deve ser Vermelho, Verde, Azul ou Cinza.",
                 ephemeral=True,
             )
@@ -970,11 +972,11 @@ class TicketButtonModal(HotReloadAwareModal):
         try:
             config = validate_ticket_config(config)
         except ValueError as error:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Não foi possível adicionar o botão: {error}", ephemeral=True
             )
         await self.menu.set_value(self.guild_id, "tickets_config", config)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Botão **{self.name_input.value.strip()}** adicionado. "
             "Ele abrirá um ticket.",
             ephemeral=True,
@@ -994,6 +996,7 @@ class TicketButtonRemoveModal(HotReloadAwareModal):
         self.add_item(self.name_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         config = validate_ticket_config(
             self.menu.get_value(
                 self.guild_id, "tickets_config", ticket_config_defaults()
@@ -1007,12 +1010,12 @@ class TicketButtonRemoveModal(HotReloadAwareModal):
             if button["label"].casefold() != name.casefold()
         ]
         if len(updated) == len(buttons):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Não encontrei um botão chamado **{name}**.", ephemeral=True
             )
         config["panel"]["buttons"] = updated
         await self.menu.set_value(self.guild_id, "tickets_config", config)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Botão **{name}** removido.", ephemeral=True
         )
 
@@ -1042,6 +1045,7 @@ class TicketSelectMenuModal(HotReloadAwareModal):
         self.add_item(self.options_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         options = []
         for line in self.options_input.value.splitlines():
             if not line.strip():
@@ -1064,12 +1068,12 @@ class TicketSelectMenuModal(HotReloadAwareModal):
         try:
             config = validate_ticket_config(config)
         except ValueError as error:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Não foi possível adicionar o Select Menu: {error}",
                 ephemeral=True,
             )
         await self.menu.set_value(self.guild_id, "tickets_config", config)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Select Menu **{self.name_input.value.strip()}** adicionado. "
             "Cada opção abrirá um ticket.",
             ephemeral=True,
@@ -1089,6 +1093,7 @@ class TicketSelectMenuRemoveModal(HotReloadAwareModal):
         self.add_item(self.name_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         config = validate_ticket_config(
             self.menu.get_value(
                 self.guild_id, "tickets_config", ticket_config_defaults()
@@ -1102,13 +1107,13 @@ class TicketSelectMenuRemoveModal(HotReloadAwareModal):
             if select_menu["name"].casefold() != name.casefold()
         ]
         if len(updated) == len(select_menus):
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Não encontrei um Select Menu chamado **{name}**.",
                 ephemeral=True,
             )
         config["panel"]["select_menus"] = updated
         await self.menu.set_value(self.guild_id, "tickets_config", config)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Select Menu **{name}** removido.", ephemeral=True
         )
 
@@ -2718,14 +2723,13 @@ class DeveloperRefreshButton(discord.ui.Button):
         if view.section == "monitoring":
             await view.menu.load_runtime_commit_title(retry=True)
         async with view.update_lock:
-            if interaction.message is not None:
-                await interaction.message.edit(
-                    view=components_v2(
-                        view.embed(),
-                        view=view,
-                        hero_url=view.menu.banner_url(),
-                    )
+            await interaction.edit_original_response(
+                view=components_v2(
+                    view.embed(),
+                    view=view,
+                    hero_url=view.menu.banner_url(),
                 )
+            )
 
 
 class DeveloperToolsView(ComponentsV2View):
@@ -2774,6 +2778,8 @@ class DeveloperToolsView(ComponentsV2View):
 
     def start_monitoring(self, message: discord.Message | None) -> None:
         self.message = message
+        if message is None or message.flags.ephemeral:
+            return
         if self.monitor_task is None or self.monitor_task.done():
             self.monitor_task = asyncio.create_task(self.monitor_updates())
 
