@@ -12,6 +12,7 @@ from discord.ext import commands, tasks
 from .components_v2 import (
     ComponentsV2View,
     HotReloadAwareModal,
+    HotReloadAwareView,
     components_v2,
     hot_reload_interaction_check,
 )
@@ -22,8 +23,19 @@ DEFAULT_TICKET_CONFIG = {
     "panel": {
         "title": "Central de atendimento",
         "description": "Selecione abaixo o assunto para abrir um ticket.",
+        "footer": "",
         "image_url": "",
         "buttons": [],
+        "select_menus": [
+            {
+                "name": "Escolha o tipo de atendimento",
+                "options": [
+                    {"name": "Denúncia", "description": "Relate uma denúncia."},
+                    {"name": "Suporte Geral", "description": "Precisa de ajuda?"},
+                    {"name": "Dúvidas", "description": "Tire suas dúvidas."},
+                ],
+            }
+        ],
     },
     "ticket": {
         "title": "Ticket de {tipo}",
@@ -53,6 +65,32 @@ def validate_ticket_config(value: object) -> dict:
     config = ticket_config_defaults()
     config.update(value)
 
+    types = config.get("types")
+    if not isinstance(types, list) or not 1 <= len(types) <= 25:
+        raise ValueError("Configure entre 1 e 25 tipos de ticket.")
+    normalized_types = []
+    seen_types = set()
+    for ticket_type in types:
+        if not isinstance(ticket_type, dict):
+            raise ValueError("Cada tipo precisa ser um objeto JSON.")
+        name = ticket_type.get("name")
+        description = ticket_type.get("description", "")
+        emoji = ticket_type.get("emoji", "")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+            raise ValueError("O nome de cada tipo deve ter entre 1 e 100 caracteres.")
+        if not isinstance(description, str) or len(description) > 100:
+            raise ValueError("A descrição de cada tipo pode ter até 100 caracteres.")
+        if not isinstance(emoji, str) or len(emoji) > 100:
+            raise ValueError("O emoji de cada tipo pode ter até 100 caracteres.")
+        slug = _ticket_slug(name)
+        if slug in seen_types:
+            raise ValueError("Os nomes dos tipos precisam ser únicos.")
+        seen_types.add(slug)
+        normalized_types.append(
+            {"name": name.strip(), "description": description.strip(), "emoji": emoji}
+        )
+    config["types"] = normalized_types
+
     for section in ("panel", "ticket"):
         if not isinstance(config.get(section), dict):
             raise ValueError(f"`{section}` precisa ser um objeto JSON.")
@@ -70,46 +108,100 @@ def validate_ticket_config(value: object) -> dict:
             raise ValueError(f"`{section}.image_url` precisa ser uma URL HTTPS.")
         config[section]["image_url"] = image_url
 
-    types = config.get("types")
-    if not isinstance(types, list) or not 1 <= len(types) <= 25:
-        raise ValueError("Configure entre 1 e 25 tipos de ticket.")
-    normalized_types = []
-    seen = set()
-    for ticket_type in types:
-        if not isinstance(ticket_type, dict):
-            raise ValueError("Cada tipo precisa ser um objeto JSON.")
-        name = ticket_type.get("name")
-        description = ticket_type.get("description", "")
-        emoji = ticket_type.get("emoji", "")
-        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
-            raise ValueError("O nome de cada tipo deve ter entre 1 e 100 caracteres.")
-        if not isinstance(description, str) or len(description) > 100:
-            raise ValueError("A descrição de cada tipo pode ter até 100 caracteres.")
-        if not isinstance(emoji, str) or len(emoji) > 100:
-            raise ValueError("O emoji de cada tipo pode ter até 100 caracteres.")
-        slug = _ticket_slug(name)
-        if slug in seen:
-            raise ValueError("Os nomes dos tipos precisam ser únicos.")
-        seen.add(slug)
-        normalized_types.append(
-            {"name": name.strip(), "description": description.strip(), "emoji": emoji}
-        )
-    config["types"] = normalized_types
+    panel = config["panel"]
+    footer = panel.get("footer", "")
+    if not isinstance(footer, str) or len(footer) > 2048:
+        raise ValueError("`panel.footer` precisa ter até 2048 caracteres.")
+    panel["footer"] = footer.strip()
+    if "select_menus" not in value.get("panel", {}):
+        panel["select_menus"] = [
+            {
+                "name": "Escolha o tipo de atendimento",
+                "options": [
+                    {"name": item["name"], "description": item["description"]}
+                    for item in normalized_types
+                ],
+            }
+        ]
 
-    panel_buttons = config["panel"].get("buttons", [])
-    if not isinstance(panel_buttons, list) or len(panel_buttons) > 4:
-        raise ValueError("Configure até 4 botões de link no painel.")
+    panel_buttons = panel.get("buttons", [])
+    if not isinstance(panel_buttons, list) or len(panel_buttons) > 25:
+        raise ValueError("Configure até 25 botões no painel.")
     normalized_buttons = []
+    seen_buttons = set()
     for button in panel_buttons:
         if not isinstance(button, dict):
-            raise ValueError("Cada botão precisa de rótulo e URL.")
-        label, url = button.get("label"), button.get("url")
+            raise ValueError("Cada botão precisa ser um objeto.")
+        label = button.get("label")
         if not isinstance(label, str) or not 1 <= len(label.strip()) <= 80:
             raise ValueError("O rótulo de cada botão deve ter de 1 a 80 caracteres.")
-        if not isinstance(url, str) or not _is_https_url(url):
-            raise ValueError("A URL de cada botão precisa começar com https://.")
-        normalized_buttons.append({"label": label.strip(), "url": url.strip()})
-    config["panel"]["buttons"] = normalized_buttons
+        slug = _ticket_slug(label)
+        if slug in seen_buttons:
+            raise ValueError("Os nomes dos botões precisam ser únicos.")
+        seen_buttons.add(slug)
+        emoji = button.get("emoji", "")
+        if not isinstance(emoji, str) or len(emoji) > 100:
+            raise ValueError("O emoji de cada botão pode ter até 100 caracteres.")
+        color = button.get("color", "cinza")
+        if not isinstance(color, str) or color not in {
+            "vermelho",
+            "verde",
+            "azul",
+            "cinza",
+        }:
+            raise ValueError("A cor do botão deve ser vermelho, verde, azul ou cinza.")
+        normalized_buttons.append(
+            {"label": label.strip(), "emoji": emoji, "color": color}
+        )
+    panel["buttons"] = normalized_buttons
+
+    select_menus = panel.get("select_menus", [])
+    if not isinstance(select_menus, list) or len(select_menus) > 5:
+        raise ValueError("Configure até 5 Select Menus no painel.")
+    normalized_menus = []
+    seen_menus = set()
+    for select_menu in select_menus:
+        if not isinstance(select_menu, dict):
+            raise ValueError("Cada Select Menu precisa ser um objeto.")
+        name = select_menu.get("name")
+        options = select_menu.get("options")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+            raise ValueError("O nome de cada Select Menu deve ter de 1 a 100 caracteres.")
+        menu_slug = _ticket_slug(name)
+        if menu_slug in seen_menus:
+            raise ValueError("Os nomes dos Select Menus precisam ser únicos.")
+        seen_menus.add(menu_slug)
+        if not isinstance(options, list) or not 1 <= len(options) <= 5:
+            raise ValueError("Cada Select Menu precisa ter de 1 a 5 opções.")
+        normalized_options = []
+        seen_options = set()
+        for option in options:
+            if not isinstance(option, dict):
+                raise ValueError("Cada opção do Select Menu precisa ser um objeto.")
+            option_name = option.get("name")
+            description = option.get("description", "")
+            if (
+                not isinstance(option_name, str)
+                or not 1 <= len(option_name.strip()) <= 100
+            ):
+                raise ValueError("O nome de cada opção deve ter de 1 a 100 caracteres.")
+            if not isinstance(description, str) or len(description) > 100:
+                raise ValueError("A descrição de cada opção pode ter até 100 caracteres.")
+            option_slug = _ticket_slug(option_name)
+            if option_slug in seen_options:
+                raise ValueError("As opções de cada Select Menu precisam ser únicas.")
+            seen_options.add(option_slug)
+            normalized_options.append(
+                {"name": option_name.strip(), "description": description.strip()}
+            )
+        normalized_menus.append(
+            {"name": name.strip(), "options": normalized_options}
+        )
+    if len(normalized_menus) + (len(normalized_buttons) + 4) // 5 > 5:
+        raise ValueError(
+            "O painel suporta até 5 linhas de componentes. Remova botões ou Select Menus."
+        )
+    panel["select_menus"] = normalized_menus
 
     form_title = config.get("form_title")
     if not isinstance(form_title, str) or not 1 <= len(form_title.strip()) <= 45:
@@ -226,81 +318,162 @@ class TicketOpenModal(HotReloadAwareModal):
 
 
 class TicketTypeSelect(discord.ui.Select):
-    def __init__(self, cog: "Ticket", config: dict):
+    def __init__(self, cog: "Ticket", select_menu: dict):
         options = [
             discord.SelectOption(
                 label=item["name"],
                 value=_ticket_slug(item["name"]),
                 description=item["description"] or None,
-                emoji=item["emoji"] or None,
             )
-            for item in config["types"]
+            for item in select_menu["options"]
         ]
         super().__init__(
-            placeholder="Escolha o tipo de atendimento",
+            placeholder=select_menu["name"],
             min_values=1,
             max_values=1,
             options=options,
             custom_id="tickets:open",
         )
         self.cog = cog
-        self.ticket_types = config["types"]
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:
             return await interaction.response.send_message(
                 "Abra um ticket dentro de um servidor.", ephemeral=True
             )
+        config = self.cog.ticket_config(interaction.guild.id)
+        if not config["panel"]["select_menus"]:
+            return await interaction.response.send_message(
+                "Esse Select Menu não está mais disponível.", ephemeral=True
+            )
+        select_menu = config["panel"]["select_menus"][0]
         ticket_type = next(
             (
-                item
-                for item in self.ticket_types
+                {"name": item["name"], "description": item["description"]}
+                for item in select_menu["options"]
                 if _ticket_slug(item["name"]) == self.values[0]
             ),
             None,
         )
         if ticket_type is None:
             return await interaction.response.send_message(
-                "Esse tipo de ticket não está mais disponível.", ephemeral=True
+                "Essa opção de ticket não está mais disponível.", ephemeral=True
+            )
+        await self.cog.open_ticket_from_panel(interaction, ticket_type, config)
+
+
+class TicketPanelSelect(discord.ui.Select):
+    def __init__(self, cog: "Ticket", select_menu: dict, menu_index: int):
+        super().__init__(
+            placeholder=select_menu["name"],
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(
+                    label=option["name"],
+                    value=_ticket_slug(option["name"]),
+                    description=option["description"] or None,
+                )
+                for option in select_menu["options"]
+            ],
+            custom_id=f"tickets:open:select:{menu_index}",
+        )
+        self.cog = cog
+        self.menu_index = menu_index
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Abra um ticket dentro de um servidor.", ephemeral=True
             )
         config = self.cog.ticket_config(interaction.guild.id)
-        if config["form_fields"]:
-            return await interaction.response.send_modal(
-                TicketOpenModal(
-                    self.cog, interaction.guild.id, ticket_type, config
+        if self.menu_index >= len(config["panel"]["select_menus"]):
+            return await interaction.response.send_message(
+                "Esse Select Menu não está mais disponível.", ephemeral=True
+            )
+        select_menu = config["panel"]["select_menus"][self.menu_index]
+        ticket_type = next(
+            (
+                {"name": item["name"], "description": item["description"]}
+                for item in select_menu["options"]
+                if _ticket_slug(item["name"]) == self.values[0]
+            ),
+            None,
+        )
+        if ticket_type is None:
+            return await interaction.response.send_message(
+                "Essa opção de ticket não está mais disponível.", ephemeral=True
+            )
+        await self.cog.open_ticket_from_panel(interaction, ticket_type, config)
+
+
+class TicketPanelButton(discord.ui.Button):
+    def __init__(self, cog: "Ticket", button: dict, button_index: int):
+        styles = {
+            "vermelho": discord.ButtonStyle.danger,
+            "verde": discord.ButtonStyle.success,
+            "azul": discord.ButtonStyle.primary,
+            "cinza": discord.ButtonStyle.secondary,
+        }
+        super().__init__(
+            label=button["label"],
+            emoji=button["emoji"] or None,
+            style=styles[button["color"]],
+            custom_id=f"tickets:open:button:{button_index}",
+        )
+        self.cog = cog
+        self.button_index = button_index
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Abra um ticket dentro de um servidor.", ephemeral=True
+            )
+        config = self.cog.ticket_config(interaction.guild.id)
+        buttons = config["panel"]["buttons"]
+        if self.button_index >= len(buttons):
+            return await interaction.response.send_message(
+                "Esse botão não está mais disponível.", ephemeral=True
+            )
+        button = buttons[self.button_index]
+        await self.cog.open_ticket_from_panel(
+            interaction,
+            {"name": button["label"], "description": ""},
+            config,
+        )
+
+
+class TicketPanelSelectRouterView(HotReloadAwareView):
+    def __init__(self, cog: "Ticket"):
+        super().__init__(timeout=None)
+        default_menu = ticket_config_defaults()["panel"]["select_menus"][0]
+        for index in range(1, 5):
+            self.add_item(TicketPanelSelect(cog, default_menu, index))
+
+
+class TicketPanelButtonRouterView(HotReloadAwareView):
+    def __init__(self, cog: "Ticket"):
+        super().__init__(timeout=None)
+        for index in range(25):
+            self.add_item(
+                TicketPanelButton(
+                    cog,
+                    {"label": f"Ticket {index + 1}", "emoji": "", "color": "cinza"},
+                    index,
                 )
             )
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            channel = await self.cog.create_ticket(
-                interaction.guild, interaction.user, ticket_type, []
-            )
-        except (discord.Forbidden, discord.HTTPException, RuntimeError) as error:
-            print(
-                f"Não foi possível abrir ticket (guild={interaction.guild.id}, "
-                f"user={interaction.user.id}): {type(error).__name__}: {error}",
-                flush=True,
-            )
-            return await interaction.followup.send(
-                f"Não consegui abrir seu ticket: {error}", ephemeral=True
-            )
-        await interaction.followup.send(
-            f"Seu ticket foi aberto: {channel.mention}", ephemeral=True
-        )
 
 
 class TicketPanelView(ComponentsV2View):
     def __init__(self, cog: "Ticket", config: dict):
         super().__init__(timeout=None)
-        self.add_item(TicketTypeSelect(cog, config))
+        for index, select_menu in enumerate(config["panel"]["select_menus"]):
+            if index == 0:
+                self.add_item(TicketTypeSelect(cog, select_menu))
+            else:
+                self.add_item(TicketPanelSelect(cog, select_menu, index))
         for index, button in enumerate(config["panel"]["buttons"]):
-            self.add_item(
-                discord.ui.Button(
-                    label=button["label"],
-                    url=button["url"],
-                    row=1 + index // 5,
-                )
-            )
+            self.add_item(TicketPanelButton(cog, button, index))
 
 
 class TicketActionsSelect(discord.ui.Select):
@@ -508,6 +681,8 @@ class Ticket(commands.Cog):
             """
         )
         self.bot.add_view(TicketPanelView(self, ticket_config_defaults()))
+        self.bot.add_view(TicketPanelSelectRouterView(self))
+        self.bot.add_view(TicketPanelButtonRouterView(self))
         self.bot.add_view(TicketManagerView(self))
         self.bot.add_view(InactivityWarningView(self))
 
@@ -534,6 +709,40 @@ class Ticket(commands.Cog):
                 flush=True,
             )
             return ticket_config_defaults()
+
+    async def open_ticket_from_panel(
+        self,
+        interaction: discord.Interaction,
+        ticket_type: dict,
+        config: dict,
+    ) -> None:
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Abra um ticket dentro de um servidor.", ephemeral=True
+            )
+        if config["form_fields"]:
+            return await interaction.response.send_modal(
+                TicketOpenModal(
+                    self, interaction.guild.id, ticket_type, config
+                )
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            channel = await self.create_ticket(
+                interaction.guild, interaction.user, ticket_type, []
+            )
+        except (discord.Forbidden, discord.HTTPException, RuntimeError) as error:
+            print(
+                f"Não foi possível abrir ticket (guild={interaction.guild.id}, "
+                f"user={interaction.user.id}): {type(error).__name__}: {error}",
+                flush=True,
+            )
+            return await interaction.followup.send(
+                f"Não consegui abrir seu ticket: {error}", ephemeral=True
+            )
+        await interaction.followup.send(
+            f"Seu ticket foi aberto: {channel.mention}", ephemeral=True
+        )
 
     def support_role_ids(self, guild_id: int) -> set[int]:
         value = self.setting(guild_id, "tickets_support_roles", [])
@@ -564,9 +773,11 @@ class Ticket(commands.Cog):
         panel = self.ticket_config(guild_id)["panel"]
         embed = discord.Embed(
             title=panel["title"],
-            description=panel["description"][:3500],
+            description=panel["description"],
             color=discord.Color.blurple(),
         )
+        if panel["footer"]:
+            embed.set_footer(text=panel["footer"])
         if panel["image_url"]:
             embed.set_image(url=panel["image_url"])
         return embed
