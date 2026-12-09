@@ -54,7 +54,7 @@ def api_status():
 @app.route("/.well-known/discord")
 def discord_verification():
     return Response(
-        "dh=d3ffdd23eabe5eff99ac9637b577094a25104258",
+        "dh=7e73004dbea1119bb0426fe2e063260b2b93c1f4",
         mimetype="text/plain"
     )
 
