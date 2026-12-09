@@ -55,7 +55,7 @@ class Armadilha(commands.Cog):
             return False
 
         embed = discord.Embed(
-            title="# NÃOOOOOOOOOOOOOOOOOOOOO ENVIE MENSAGENS NESTE CANAL.",
+            title="NÃOOOOOOOOOOOOOOOOOOOOO ENVIE MENSAGENS NESTE CANAL.",
             description=(
                 "- Este é um canal de armadilha para spammers ou raiders. Qualquer membro que enviar uma "
                 "mensagem será **punido imediatamente**.\n"
