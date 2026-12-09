@@ -178,6 +178,7 @@ def home():
     .sq.orange { background: var(--accent-orange); }
     .sq.yellow { background: var(--accent-amber); }
     .sq.gray { background: var(--border-color); }
+    .sq.lime { background: var(--accent-lime); }
 
     /* Console Terminal */
     .bottom-console { background: var(--text-primary); border-radius: 12px; padding: 20px; margin-top: 10px; box-shadow: var(--shadow-sm); }
@@ -254,29 +255,28 @@ def home():
     <header class="header">
       <h1>HAKARI CORE.</h1>
       <div class="header-sub">
-        <span>ORQUESTRADOR EDITORIAL &rarr; FLUXO DE DADOS &rarr; PRODUCTION</span>
-        <span>ENGINE V5</span>
+        <span>RENDER &rarr; SERVIÇOS WEB &rarr; HAKARI</span>
       </div>
     </header>
 
     <!-- Top Metrics -->
     <section class="top-metrics">
       <div class="metric-panel">
-        <div class="metric-title">LATENCY / DISTRIBUTION</div>
+        <div class="metric-title">LATÊNCIA / DISTRIBUIÇÃO</div>
         <div class="metric-value"><span id="ping-val">--</span> <span class="metric-unit">ms</span></div>
         <div class="bar-chart-mini"><div class="bar bar-1"></div><div class="bar bar-2"></div><div class="bar bar-3"></div><div class="bar bar-4"></div><div class="bar bar-5"></div></div>
       </div>
       <div class="metric-panel">
-        <div class="metric-title">SYSTEM LIFESPAN / UPTIME</div>
+        <div class="metric-title">UPTIME / VIDA ÚTIL</div>
         <div class="metric-value" style="font-size: 1.5rem;"><span id="uptime-val">Aguardando...</span></div>
         <div class="bar-chart-mini"><div class="bar bar-2"></div><div class="bar bar-5"></div><div class="bar bar-1"></div><div class="bar bar-3"></div><div class="bar bar-4"></div></div>
       </div>
       <div class="metric-panel">
-        <div class="metric-title">NETWORK / PORT</div>
+        <div class="metric-title">NETWORK / PORTA</div>
         <div class="metric-value"><span id="port-val">--</span></div>
       </div>
       <div class="metric-panel">
-        <div class="metric-title">SYSTEM STATE</div>
+        <div class="metric-title">VELOCIDADE DO BOT</div>
         <div class="metric-value" style="color: var(--accent-orange);"><span id="gateway-val">SYNCING</span></div>
       </div>
     </section>
@@ -293,12 +293,12 @@ def home():
           <div class="module-content">Moderação, utilidades, automação e entretenimento perfeitamente orquestrados. Famoso pelo comando <strong>/tomate</strong>.</div>
         </div>
         <div class="module-box">
-          <div class="module-header">02 / ARQUITETURA</div>
-          <div class="module-title">SYSTEM SPECS</div>
+          <div class="module-header">02 / PROJETO</div>
+          <div class="module-title">MÉTRICAS</div>
           <ul class="module-list">
-            <li><span>Linguagem</span> <span>Python 3</span></li>
-            <li><span>Framework</span> <span>Discord.py</span></li>
-            <li><span>Web Server</span> <span>Flask API</span></li>
+            <li><span>Comandos Totais</span> <span>60+</span></li>
+            <li><span>Sistemas</span> <span>20+ Sistemas</span></li>
+            <li><span>Banco de Dados</span> <span>Aiven(PostgreSQL)</span></li>
           </ul>
         </div>
       </div>
@@ -320,11 +320,11 @@ def home():
         </div>
         <div class="module-box">
           <div class="module-header">04 / VERIFICAÇÃO</div>
-          <div class="module-title">LIVE CHECKS</div>
+          <div class="module-title">CHECAGEM DA UPTIME ROBOT</div>
           <ul class="module-list">
-            <li><span>API Status</span> <span style="color: var(--accent-lime);">PASS</span></li>
-            <li><span>Web Socket</span> <span style="color: var(--accent-lime);">PASS</span></li>
-            <li><span>Latency</span> <span style="color: var(--accent-amber);">TRACKING</span></li>
+            <li><span>Status da API</span> <span style="color: var(--accent-lime);">OK</span></li>
+            <li><span>Web Socket</span> <span style="color: var(--accent-lime);">OK</span></li>
+            <li><span>Servidor Flask</span> <span style="color: var(--accent-lime);">200</span></li>
           </ul>
         </div>
       </div>
@@ -348,69 +348,75 @@ def home():
       <div class="data-card">
         <div class="data-card-header">
           <div>
-            <div class="data-card-title">05 / BUILD PIPELINE</div>
+            <div class="data-card-title">05 / BUILD DO HAKARI</div>
             <div class="data-card-subtitle">COMPILE / BUNDLE / VERIFY</div>
           </div>
         </div>
         <div class="pipeline-row">
-          <div class="pipe-label">NEXT.JS</div>
-          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 35%"></div><div class="pipe-segment faded" style="width: 10%"></div><div class="pipe-segment empty" style="width: 25%"></div></div>
-          <div class="pipe-value">78%</div>
+          <div class="pipe-label">PYTHON</div>
+          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 35%"></div><div class="pipe-segment solid" style="width: 10%"></div><div class="pipe-segment solid" style="width: 25%"></div></div>
+          <div class="pipe-value">100%</div>
         </div>
         <div class="pipeline-row">
-          <div class="pipe-label">PRISMA</div>
-          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 20%"></div><div class="pipe-segment solid" style="width: 40%"></div><div class="pipe-segment faded" style="width: 10%"></div><div class="pipe-segment empty" style="width: 30%"></div></div>
-          <div class="pipe-value">71%</div>
+          <div class="pipe-label">POSTGRESQL</div>
+          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 20%"></div><div class="pipe-segment solid" style="width: 17%"></div><div class="pipe-segment faded" style="width: 10%"></div><div class="pipe-segment empty" style="width: 53%"></div></div>
+          <div class="pipe-value">37%</div>
         </div>
         <div class="pipeline-row">
-          <div class="pipe-label">REACT</div>
-          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment empty" style="width: 40%"></div></div>
-          <div class="pipe-value">66%</div>
+          <div class="pipe-label">DISCORD.PY</div>
+          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 20%"></div><div class="pipe-segment solid" style="width: 20%"></div></div>
+          <div class="pipe-value">100%</div>
         </div>
         <div class="pipeline-row">
-          <div class="pipe-label">NODE</div>
-          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 25%"></div><div class="pipe-segment solid" style="width: 35%"></div><div class="pipe-segment faded" style="width: 10%"></div><div class="pipe-segment empty" style="width: 30%"></div></div>
-          <div class="pipe-value">73%</div>
+          <div class="pipe-label">FLASK API</div>
+          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 10%"></div><div class="pipe-segment solid" style="width: 10%"></div><div class="pipe-segment faded" style="width: 10%"></div><div class="pipe-segment empty" style="width: 70%"></div></div>
+          <div class="pipe-value">20%</div>
         </div>
         <div class="pipeline-row">
-          <div class="pipe-label">ASTRO</div>
-          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment faded" style="width: 5%"></div><div class="pipe-segment empty" style="width: 35%"></div></div>
-          <div class="pipe-value">67%</div>
+          <div class="pipe-label">GITHUB</div>
+          <div class="pipe-bar-container"><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 30%"></div><div class="pipe-segment solid" style="width: 20%"></div><div class="pipe-segment solid" style="width: 20%"></div></div>
+          <div class="pipe-value">100%</div>
         </div>
       </div>
 
       <!-- VERIFICATION MATRIX -->
+      <style>
+        .matrix-row:has(.matrix-label:contains("menu.py")) .sq,
+        .data-card .matrix-row:last-child .sq {
+          background-color: var(--accent-lime, #22c55e) !important;
+        }
+      </style>
       <div class="data-card">
         <div class="data-card-header">
           <div>
-            <div class="data-card-title">06 / VERIFICATION MATRIX</div>
-            <div class="data-card-subtitle" style="color: var(--accent-orange);"><span class="running-dot"></span> RUNNING PROCESSES</div>
+            <div class="data-card-title">06 / VERIFICAÇÃO</div>
+            <div class="data-card-subtitle" style="color: var(--accent-orange);"><span class="running-dot"></span> PROCESSOS RODANDO AGORA</div>
           </div>
         </div>
         <div class="matrix-row">
-          <div class="matrix-label">UNIT TESTS</div>
-          <div class="matrix-chart"><svg viewBox="0 0 30 12"><polyline points="0,6 5,2 10,10 15,6 20,8 25,2 30,6"/></svg> 313/428</div>
+          <div class="matrix-label">admin.py</div>
+          <div class="matrix-chart"><svg viewBox="0 0 30 12"><polyline points="0,6 5,2 10,10 15,6 20,8 25,2 30,6"/></svg> 104/428</div>
           <div class="matrix-squares"><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq gray"></div><div class="sq gray"></div></div>
         </div>
         <div class="matrix-row">
-          <div class="matrix-label">E2E CHECKS</div>
-          <div class="matrix-chart" style="color: var(--accent-lime);"><svg viewBox="0 0 30 12" style="stroke: var(--accent-lime);"><polyline points="0,8 10,8 15,3 20,8 30,8"/></svg> 72/102</div>
+          <div class="matrix-label">tomate.py</div>
+          <div class="matrix-chart" style="color: var(--accent-gray);"><svg viewBox="0 0 30 12"><polyline points="0,8 10,8 15,3 20,8 30,8"/></svg> 100/102</div>
           <div class="matrix-squares"><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div></div>
         </div>
         <div class="matrix-row">
-          <div class="matrix-label">TYPE VERIFY</div>
-          <div class="matrix-chart"><svg viewBox="0 0 30 12"><polyline points="0,6 8,6 12,2 18,10 22,6 30,6"/></svg> 106/156</div>
+          <div class="matrix-label">insta.py</div>
+          <div class="matrix-chart"><svg viewBox="0 0 30 12"><polyline points="0,6 8,6 12,2 18,10 22,6 30,6"/></svg> 74/156</div>
           <div class="matrix-squares"><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div></div>
         </div>
         <div class="matrix-row">
-          <div class="matrix-label">SECURITY</div>
-          <div class="matrix-chart"><svg viewBox="0 0 30 12"><polyline points="0,6 5,4 10,8 15,2 20,10 25,6 30,6"/></svg> 15/24</div>
+          <div class="matrix-label">segurança.py</div>
+          <div class="matrix-chart"><svg viewBox="0 0 30 12"><polyline points="0,6 5,4 10,8 15,2 20,10 25,6 30,6"/></svg> 12/24</div>
           <div class="matrix-squares"><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq orange"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div></div>
         </div>
         <div class="matrix-row">
-          <div class="matrix-label">REGIONS</div>
-          <div class="matrix-chart" style="color: var(--accent-lime);"><svg viewBox="0 0 30 12" style="stroke: var(--accent-lime);"><polyline points="0,6 15,6 20,2 25,10 30,6"/></svg> 2/4</div>
-          <div class="matrix-squares"><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq yellow"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div><div class="sq gray"></div></div>
+          <div class="matrix-label">menu.py</div>
+          <div class="matrix-chart" style="color: var(--accent-lime);"><svg viewBox="0 0 30 12" style="stroke: var(--accent-lime);"><polyline points="0,6 15,6 20,2 25,10 30,6"/></svg> 3/3</div>
+          <div class="matrix-squares"><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div><div class="sq lime"></div></div>
         </div>
       </div>
     </section>
@@ -579,13 +585,13 @@ def home():
         else gatewayEl.style.color = "var(--accent-lime)";
 
         const date = new Date().toLocaleTimeString("pt-BR");
-        document.getElementById("console-msg").textContent = `[${date}] Orquestração de dados bem sucedida. Latência processada. Intervalo de recuo: 5000ms.`;
+        document.getElementById("console-msg").textContent = `[${date}] Página carregada. Total de informações processadas e entregues: 6. Esta página não revela nenhuma informação confidencial do Hakari.`;
 
       } catch (error) {
-        document.getElementById("ping-val").textContent = "ERR";
+        document.getElementById("ping-val").textContent = "ERRO";
         document.getElementById("gateway-val").textContent = "OFFLINE";
         document.getElementById("gateway-val").style.color = "var(--accent-red)";
-        document.getElementById("console-msg").textContent = "[CRITICAL ERROR] Falha catastrófica ao comunicar com o servidor principal.";
+        document.getElementById("console-msg").textContent = "[CRITICAL ERROR] Falha catastrófica ao se comunicar com o servidor.";
       }
     }
 
