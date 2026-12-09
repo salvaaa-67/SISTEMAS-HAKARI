@@ -5412,7 +5412,7 @@ class Menu(commands.Cog):
         )
 
     @app_commands.command(
-        name="menu_admin",
+        name="menu admin",
         description="Abre o menu administrativo do servidor",
     )
     @app_commands.guild_only()
@@ -5431,7 +5431,7 @@ class Menu(commands.Cog):
         )
 
     @app_commands.command(
-        name="menu_dev",
+        name="menu dev",
         description="Abre o menu exclusivo do desenvolvedor",
     )
     @app_commands.guild_only()
@@ -5459,7 +5459,7 @@ class Menu(commands.Cog):
         )
         view.start_monitoring(await interaction.original_response())
 
-    @app_commands.command(name="menu_sync", description="Atualiza os comandos globais do bot")
+    @app_commands.command(name="menu sync", description="Atualiza os comandos globais do bot")
     @app_commands.guild_only()
     async def sync_command(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != DEVELOPER_ID:
