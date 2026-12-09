@@ -1710,9 +1710,9 @@ class ChannelSettingSelect(discord.ui.ChannelSelect):
         await view.menu.set_value(interaction.guild_id, view.setting, channel_id)
         notice_published = True
         if view.setting == "trap_channel":
-            admin = interaction.client.get_cog("Admin")
-            if admin is not None:
-                notice_published = await admin.update_trap_notice(
+            trap = interaction.client.get_cog("Armadilha")
+            if trap is not None:
+                notice_published = await trap.update_trap_notice(
                     interaction.guild,
                     channel_id,
                     previous_channel_id,
