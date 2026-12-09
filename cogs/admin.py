@@ -542,6 +542,11 @@ class BoostAssignmentDetailsView(BoostAssignmentView):
 
 
 class Admin(commands.Cog):
+    autorole = app_commands.Group(
+        name="autorole",
+        description="Configure o cargo automático para novos membros",
+    )
+
     def __init__(self, bot):
         self.bot = bot
         self.pool: Pool | None = None
@@ -586,11 +591,348 @@ class Admin(commands.Cog):
             )
             """
         )
+        await self.pool.execute(
+            """
+            CREATE TABLE IF NOT EXISTS hakari_autorole_config (
+                guild_id BIGINT PRIMARY KEY,
+                role_id BIGINT NOT NULL
+            )
+            """
+        )
         self.bot.add_view(StaffAbsencePanelView(self))
 
     async def cog_unload(self) -> None:
         self.expire_temporary_bans.cancel()
         self.expire_staff_absences.cancel()
+
+    @autorole.command(
+        name="ativar",
+        description="Ativa o cargo automático para novos membros",
+    )
+    @app_commands.guild_only()
+    @app_commands.checks.has_permissions(manage_roles=True)
+    @app_commands.checks.bot_has_permissions(manage_roles=True)
+    @app_commands.describe(cargo="Cargo que será atribuído a novos membros")
+    async def autorole_enable(
+        self, interaction: discord.Interaction, cargo: discord.Role
+    ) -> None:
+        guild = interaction.guild
+        if guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message(
+                "Este comando só pode ser usado em um servidor.",
+                ephemeral=True,
+            )
+        bot_member = guild.me
+        if (
+            cargo.is_default()
+            or cargo.managed
+            or bot_member is None
+            or cargo >= bot_member.top_role
+        ):
+            return await interaction.response.send_message(
+                "Não posso atribuir esse cargo. Ele precisa ser atribuível e estar "
+                "abaixo do meu cargo mais alto.",
+                ephemeral=True,
+            )
+        if (
+            guild.owner_id != interaction.user.id
+            and cargo >= interaction.user.top_role
+        ):
+            return await interaction.response.send_message(
+                "Você só pode configurar um cargo abaixo do seu cargo mais alto.",
+                ephemeral=True,
+            )
+        if self.pool is None:
+            return await interaction.response.send_message(
+                "O banco de dados está indisponível; não foi possível ativar o autorole.",
+                ephemeral=True,
+            )
+        try:
+            await self.pool.execute(
+                """
+                INSERT INTO hakari_autorole_config (guild_id, role_id)
+                VALUES ($1, $2)
+                ON CONFLICT (guild_id) DO UPDATE SET role_id = EXCLUDED.role_id
+                """,
+                guild.id,
+                cargo.id,
+            )
+        except Exception:
+            log.exception("Não foi possível salvar o autorole do servidor %s.", guild.id)
+            return await interaction.response.send_message(
+                "Não consegui salvar a configuração do autorole. Consulte os logs do bot.",
+                ephemeral=True,
+            )
+        await interaction.response.send_message(
+            f"Autorole ativado: novos membros receberão {cargo.mention}.",
+            ephemeral=True,
+        )
+
+    @autorole.command(
+        name="desativar",
+        description="Desativa o cargo automático para novos membros",
+    )
+    @app_commands.guild_only()
+    @app_commands.checks.has_permissions(manage_roles=True)
+    async def autorole_disable(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Este comando só pode ser usado em um servidor.",
+                ephemeral=True,
+            )
+        if self.pool is None:
+            return await interaction.response.send_message(
+                "O banco de dados está indisponível; não foi possível desativar o autorole.",
+                ephemeral=True,
+            )
+        try:
+            await self.pool.execute(
+                "DELETE FROM hakari_autorole_config WHERE guild_id = $1",
+                interaction.guild.id,
+            )
+        except Exception:
+            log.exception(
+                "Não foi possível desativar o autorole do servidor %s.",
+                interaction.guild.id,
+            )
+            return await interaction.response.send_message(
+                "Não consegui desativar o autorole. Consulte os logs do bot.",
+                ephemeral=True,
+            )
+        await interaction.response.send_message(
+            "Autorole desativado.", ephemeral=True
+        )
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        if member.bot:
+            return
+        if self.pool is None:
+            log.error(
+                "Não foi possível aplicar autorole: banco indisponível (guild=%s).",
+                member.guild.id,
+            )
+            return
+        try:
+            role_id = await self.pool.fetchval(
+                "SELECT role_id FROM hakari_autorole_config WHERE guild_id = $1",
+                member.guild.id,
+            )
+        except Exception:
+            log.exception(
+                "Não foi possível consultar autorole (guild=%s, member=%s).",
+                member.guild.id,
+                member.id,
+            )
+            return
+        if role_id is None:
+            return
+        role = member.guild.get_role(int(role_id))
+        if role is None:
+            log.error(
+                "O cargo configurado para autorole não existe mais "
+                "(guild=%s, role=%s).",
+                member.guild.id,
+                role_id,
+            )
+            return
+        try:
+            await member.add_roles(role, reason="Autorole: novo membro")
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception(
+                "Não foi possível atribuir autorole (guild=%s, member=%s, role=%s).",
+                member.guild.id,
+                member.id,
+                role.id,
+            )
+
+    async def update_trap_notice(
+        self,
+        guild: discord.Guild | None,
+        channel_id: int | None,
+        previous_channel_id: int | str | None,
+    ) -> bool:
+        if guild is None:
+            log.error("Não foi possível publicar o aviso da armadilha sem servidor.")
+            return False
+        menu = self.bot.get_cog("Menu")
+        if menu is None:
+            log.error("Não foi possível publicar o aviso: cog Menu indisponível.")
+            return False
+
+        old_channel_id = (
+            int(previous_channel_id)
+            if previous_channel_id and str(previous_channel_id).isdigit()
+            else None
+        )
+        old_message_id = menu.get_value(guild.id, "trap_notice_message_id")
+        if old_message_id and not str(old_message_id).isdigit():
+            log.error(
+                "ID do aviso da armadilha inválido (guild=%s, message=%r).",
+                guild.id,
+                old_message_id,
+            )
+            old_message_id = None
+        if channel_id is None:
+            await self._remove_trap_notice(guild, old_channel_id, old_message_id)
+            await menu.set_value(guild.id, "trap_notice_message_id", None)
+            return True
+
+        channel = guild.get_channel(int(channel_id))
+        if not isinstance(channel, discord.TextChannel):
+            log.error(
+                "Canal da armadilha inválido (guild=%s, channel=%s).",
+                guild.id,
+                channel_id,
+            )
+            return False
+
+        embed = discord.Embed(
+            title="ATENÇÃO",
+            description=(
+                "# NÃOOOOOOOOOOOOOOOOOOOOO ENVIE MENSAGENS NESTE CANAL!\n\n"
+                "- Este é um canal de armadilha. Qualquer membro que enviar uma "
+                "mensagem será **punido imediatamente** conforme a configuração "
+                "da moderação do servidor."
+            ),
+            color=discord.Color.red(),
+        )
+        message = None
+        if old_channel_id == channel.id and old_message_id:
+            try:
+                message = await channel.fetch_message(int(old_message_id))
+                await message.edit(
+                    embeds=[],
+                    view=components_v2(embed),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.NotFound:
+                message = None
+            except (discord.Forbidden, discord.HTTPException):
+                log.exception(
+                    "Não foi possível atualizar o aviso da armadilha "
+                    "(guild=%s, channel=%s).",
+                    guild.id,
+                    channel.id,
+                )
+                return False
+        elif old_message_id:
+            await self._remove_trap_notice(guild, old_channel_id, old_message_id)
+
+        if message is None:
+            try:
+                message = await channel.send(
+                    view=components_v2(embed),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                log.exception(
+                    "Não foi possível publicar o aviso da armadilha "
+                    "(guild=%s, channel=%s).",
+                    guild.id,
+                    channel.id,
+                )
+                return False
+        await menu.set_value(guild.id, "trap_notice_message_id", message.id)
+        return True
+
+    async def _remove_trap_notice(
+        self,
+        guild: discord.Guild,
+        channel_id: int | None,
+        message_id: int | str | None,
+    ) -> None:
+        if channel_id is None or not message_id:
+            return
+        if not str(message_id).isdigit():
+            log.error(
+                "ID do aviso antigo da armadilha inválido (guild=%s, message=%r).",
+                guild.id,
+                message_id,
+            )
+            return
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return
+        try:
+            message = await channel.fetch_message(int(message_id))
+            await message.delete()
+        except discord.NotFound:
+            return
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception(
+                "Não foi possível remover o aviso antigo da armadilha "
+                "(guild=%s, channel=%s).",
+                guild.id,
+                channel.id,
+            )
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if (
+            message.guild is None
+            or not isinstance(message.author, discord.Member)
+            or message.author.bot
+        ):
+            return
+        menu = self.bot.get_cog("Menu")
+        channel_id = (
+            menu.get_value(message.guild.id, "trap_channel")
+            if menu is not None
+            else None
+        )
+        if not channel_id or str(channel_id) != str(message.channel.id):
+            return
+
+        try:
+            await message.delete()
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception(
+                "Não foi possível apagar mensagem no canal-armadilha "
+                "(guild=%s, channel=%s, message=%s).",
+                message.guild.id,
+                message.channel.id,
+                message.id,
+            )
+
+        punishment = menu.get_value(message.guild.id, "trap_punishment", "mute")
+        reason = "Mensagem enviada no canal-armadilha"
+        try:
+            if punishment == "mute":
+                minutes = int(
+                    menu.get_value(message.guild.id, "trap_timeout_minutes", 60)
+                )
+                if not 1 <= minutes <= 40320:
+                    raise ValueError("duração fora do intervalo permitido")
+                await message.author.timeout(
+                    discord.utils.utcnow() + datetime.timedelta(minutes=minutes),
+                    reason=reason,
+                )
+            elif punishment == "kick":
+                await message.author.kick(reason=reason)
+            elif punishment == "ban":
+                await message.author.ban(reason=reason)
+            else:
+                log.error(
+                    "Punição inválida configurada para armadilha "
+                    "(guild=%s, punishment=%r).",
+                    message.guild.id,
+                    punishment,
+                )
+                return
+        except (ValueError, TypeError):
+            log.exception(
+                "Duração da punição da armadilha inválida (guild=%s).",
+                message.guild.id,
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception(
+                "Não foi possível aplicar punição no canal-armadilha "
+                "(guild=%s, member=%s, punishment=%s).",
+                message.guild.id,
+                message.author.id,
+                punishment,
+            )
 
     @tasks.loop(seconds=30)
     async def expire_temporary_bans(self) -> None:

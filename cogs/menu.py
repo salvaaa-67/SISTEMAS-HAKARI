@@ -238,7 +238,7 @@ SETTINGS = {
     },  
     "admin": {
         "label": "Moderação",
-        "description": "Configure o que acontece além da advertência.",
+        "description": "Configure punições, armadilha e recursos da equipe.",
         "items": {
             "warn_additional_punishment": (
                 "Punição adicional da advertência",
@@ -255,6 +255,12 @@ SETTINGS = {
             "staff_absence_log_channel": (
                 "Canal de registros de ausência",
                 "channel",
+            ),
+            "trap_channel": ("Canal da armadilha", "channel"),
+            "trap_punishment": ("Punição da armadilha", "choice"),
+            "trap_timeout_minutes": (
+                "Duração do silenciamento da armadilha (minutos)",
+                "number",
             ),
         },
     },
@@ -575,10 +581,12 @@ SETTING_CHOICES = {
     "warn_additional_punishment": WARN_PUNISHMENT_CHOICES,
     "security_spam_action": SECURITY_PUNISHMENT_CHOICES,
     "security_flood_action": SECURITY_PUNISHMENT_CHOICES,
+    "trap_punishment": SECURITY_PUNISHMENT_CHOICES,
 }
 NUMBER_SETTING_RANGES = {
     "family_member_limit": (1, 25),
     "warn_timeout_minutes": (1, 40320),
+    "trap_timeout_minutes": (1, 40320),
     "security_spam_threshold": (2, 50),
     "security_spam_window": (1, 60),
     "security_flood_threshold": (2, 50),
@@ -1536,6 +1544,8 @@ class SettingSelect(discord.ui.Select):
                 description=(
                     BOOST_SETTING_OPTION_DESCRIPTIONS[key]
                     if view.category == "boost"
+                    else "Escolha a punição aplicada a quem enviar mensagem no canal-armadilha."
+                    if key == "trap_punishment"
                     else "Escolha a ação aplicada junto com a advertência."
                     if kind == "choice"
                     else "Ative ou desative este recurso."
@@ -1618,7 +1628,12 @@ class ChoiceSettingSelect(discord.ui.Select):
         current_value = view.menu.get_value(
             view.guild_id,
             view.setting,
-            "mute" if view.setting.startswith("security_") else "none",
+            (
+                "mute"
+                if view.setting.startswith("security_")
+                or view.setting == "trap_punishment"
+                else "none"
+            ),
         )
         options = [
             discord.SelectOption(
@@ -1675,6 +1690,7 @@ class ChannelSettingSelect(discord.ui.ChannelSelect):
             "tickets": "Selecione um canal de texto",
             "security": "Selecione o canal de alertas de segurança",
             "tellonym": "Selecione um canal de publicação ou análise",
+            "admin": "Selecione o canal da armadilha ou da equipe",
         }.get(view.category, "Selecione o canal deste módulo")
         super().__init__(
             placeholder=placeholder,
@@ -1686,11 +1702,33 @@ class ChannelSettingSelect(discord.ui.ChannelSelect):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: MenuView = self.view
         channel_id = self.values[0].id if self.values else None
+        previous_channel_id = (
+            view.menu.get_value(interaction.guild_id, "trap_channel")
+            if view.setting == "trap_channel"
+            else None
+        )
         await view.menu.set_value(interaction.guild_id, view.setting, channel_id)
+        notice_published = True
+        if view.setting == "trap_channel":
+            admin = interaction.client.get_cog("Admin")
+            if admin is not None:
+                notice_published = await admin.update_trap_notice(
+                    interaction.guild,
+                    channel_id,
+                    previous_channel_id,
+                )
+            else:
+                notice_published = False
         view.rebuild()
         await interaction.response.edit_message(
             embeds=[], view=view.message_view(interaction.guild)
         )
+        if not notice_published:
+            await interaction.followup.send(
+                "A configuração foi salva, mas não consegui publicar o aviso "
+                "da armadilha. Verifique as permissões do bot e os logs.",
+                ephemeral=True,
+            )
 
 
 class ChannelCategorySettingSelect(discord.ui.ChannelSelect):
@@ -3064,6 +3102,8 @@ class MenuView(ComponentsV2View):
         setting_defaults = {
             "warn_additional_punishment": "none",
             "warn_timeout_minutes": 10,
+            "trap_punishment": "mute",
+            "trap_timeout_minutes": 60,
             "tickets_channel_name": DEFAULT_TICKET_CHANNEL_NAME,
             "security_spam_threshold": 5,
             "security_spam_window": 5,
