@@ -1,8 +1,9 @@
 import asyncio
+import html
 import logging
 import re
 from dataclasses import dataclass
-from html import unescape
+from urllib.parse import urlsplit
 
 import aiohttp
 import discord
@@ -11,13 +12,13 @@ from discord.ext import commands
 
 log = logging.getLogger(__name__)
 
-COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
-COMMONS_API_TIMEOUT = aiohttp.ClientTimeout(total=20, connect=8)
-COMMONS_API_USER_AGENT = (
+OPENVERSE_API_URL = "https://api.openverse.org/v1/images/"
+OPENVERSE_API_TIMEOUT = aiohttp.ClientTimeout(total=20, connect=8)
+OPENVERSE_USER_AGENT = (
     "SISTEMAS-HAKARI/1.0 "
     "(https://github.com/tomatt4/SISTEMAS-HAKARI/issues; Discord bot)"
 )
-MAX_PHOTO_RESULTS = 50
+RESULTS_PER_PAGE = 20
 
 
 class PhotoSearchError(Exception):
@@ -29,23 +30,36 @@ class PhotoResult:
     title: str
     image_url: str
     source_url: str
-    artist: str
+    creator: str
+    creator_url: str
     license: str
+    license_url: str
 
     def embed(
         self, index: int, total: int, has_more: bool = False
     ) -> discord.Embed:
+        creator = self.creator[:300]
+        if self.creator_url.startswith("https://"):
+            creator = f"[{creator}]({self.creator_url})"
+        license_name = self.license[:100]
+        if self.license_url.startswith("https://"):
+            license_name = f"[{license_name}]({self.license_url})"
         embed = discord.Embed(
             title=self.title[:256],
             url=self.source_url,
-            description=f"**Autor:** {self.artist[:500]}\n**Licença:** {self.license[:100]}",
+            description=(
+                f"**Fonte:** [Openverse](https://openverse.org/) · "
+                f"[Imagem original]({self.source_url})\n"
+                f"**Criador:** {creator}\n"
+                f"**Licença:** {license_name}"
+            ),
             color=discord.Color.blurple(),
         )
         embed.set_image(url=self.image_url)
         embed.set_footer(
             text=(
                 f"Foto {index + 1} de {total}{'+' if has_more else ''} · "
-                "Fonte: Wikimedia Commons"
+                "Fonte: Openverse"
             )
         )
         return embed
@@ -58,7 +72,7 @@ class PhotoResultsView(discord.ui.View):
         owner_id: int,
         query: str,
         results: list[PhotoResult],
-        continuation: dict[str, str] | None,
+        continuation: int | None,
     ):
         super().__init__(timeout=300)
         self.cog = cog
@@ -126,7 +140,7 @@ class PhotoResultsView(discord.ui.View):
                 )
             except PhotoSearchError:
                 log.exception(
-                    "Falha ao carregar mais resultados do Wikimedia Commons."
+                    "Falha ao carregar mais resultados do Openverse."
                 )
                 return await interaction.followup.send(
                     "Não consegui carregar mais fotos agora. Tente novamente.",
@@ -178,118 +192,121 @@ class Fotos(commands.Cog):
         self.bot = bot
 
     @staticmethod
-    def metadata_text(metadata: dict, key: str, fallback: str) -> str:
-        item = metadata.get(key)
-        value = item.get("value") if isinstance(item, dict) else None
-        if not isinstance(value, str) or not value.strip():
-            return fallback
-        text = unescape(re.sub(r"<[^>]*>", " ", value))
-        return " ".join(text.split()) or fallback
+    def is_https_url(value: object) -> bool:
+        if not isinstance(value, str):
+            return False
+        try:
+            parsed_url = urlsplit(value)
+        except ValueError:
+            return False
+        return parsed_url.scheme == "https" and bool(parsed_url.netloc)
 
     async def search_photos(
         self,
         query: str,
-        continuation: dict[str, str] | None = None,
-    ) -> tuple[list[PhotoResult], dict[str, str] | None]:
+        continuation: int | None = None,
+    ) -> tuple[list[PhotoResult], int | None]:
         params = {
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": query,
-            "gsrnamespace": "6",
-            "gsrlimit": str(MAX_PHOTO_RESULTS),
-            "prop": "imageinfo",
-            "iiprop": "url|extmetadata",
-            "iiurlwidth": "1200",
-            "iiextmetadatafilter": "Artist|LicenseShortName",
-            "format": "json",
-            "formatversion": "2",
+            "q": query,
+            "page_size": str(RESULTS_PER_PAGE),
+            "page": str(continuation or 1),
         }
-        if continuation is not None:
-            params.update(continuation)
-        headers = {"User-Agent": COMMONS_API_USER_AGENT}
+        headers = {"User-Agent": OPENVERSE_USER_AGENT}
 
         try:
             async with aiohttp.ClientSession(
-                timeout=COMMONS_API_TIMEOUT,
+                timeout=OPENVERSE_API_TIMEOUT,
                 headers=headers,
             ) as session:
-                async with session.get(COMMONS_API_URL, params=params) as response:
+                async with session.get(OPENVERSE_API_URL, params=params) as response:
+                    if response.status in {401, 403}:
+                        raise PhotoSearchError(
+                            "O Openverse recusou a busca. Tente novamente mais tarde."
+                        )
+                    if response.status == 429:
+                        raise PhotoSearchError(
+                            "O limite de buscas do Openverse foi atingido. Tente novamente mais tarde."
+                        )
                     response.raise_for_status()
                     payload = await response.json()
+        except PhotoSearchError:
+            raise
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
-            raise PhotoSearchError("Falha ao consultar o Wikimedia Commons.") from error
+            raise PhotoSearchError(
+                f"Falha ao consultar a API Openverse ({type(error).__name__})."
+            ) from error
 
-        if not isinstance(payload, dict) or payload.get("error"):
-            raise PhotoSearchError("A API do Wikimedia Commons retornou uma resposta inválida.")
+        if not isinstance(payload, dict) or not isinstance(
+            payload.get("results"), list
+        ):
+            raise PhotoSearchError("O Openverse retornou uma resposta inválida.")
 
-        continuation_data = payload.get("continue")
-        if continuation_data is not None:
-            if not isinstance(continuation_data, dict) or not all(
-                isinstance(key, str) and isinstance(value, (str, int))
-                for key, value in continuation_data.items()
-            ):
-                raise PhotoSearchError(
-                    "A API retornou um cursor de paginação inválido."
-                )
-            next_continuation = {
-                key: str(value) for key, value in continuation_data.items()
-            }
-        else:
-            next_continuation = None
-
-        query_data = payload.get("query")
-        pages = query_data.get("pages", []) if isinstance(query_data, dict) else []
-        if not isinstance(pages, list):
-            raise PhotoSearchError("A API retornou resultados em um formato inválido.")
+        current_page = payload.get("page", continuation or 1)
+        if type(current_page) is not int or current_page < 1:
+            raise PhotoSearchError("O Openverse retornou uma página inválida.")
+        page_count = payload.get("page_count")
+        if type(page_count) is not int or page_count < 0:
+            raise PhotoSearchError("O Openverse retornou uma quantidade de páginas inválida.")
+        next_page = current_page + 1 if current_page < page_count else None
 
         results = []
-        for page in pages:
-            if not isinstance(page, dict):
+        for item in payload["results"]:
+            if not isinstance(item, dict):
                 continue
-            image_info_list = page.get("imageinfo")
-            if not isinstance(image_info_list, list) or not image_info_list:
-                continue
-            image_info = image_info_list[0]
-            if not isinstance(image_info, dict):
-                continue
-
-            image_url = image_info.get("thumburl") or image_info.get("url")
-            source_url = image_info.get("descriptionurl")
+            image_url = item.get("thumbnail") or item.get("url")
+            source_url = item.get("foreign_landing_url") or item.get("url")
             if (
-                not isinstance(image_url, str)
-                or not image_url.startswith(
-                    (
-                        "https://upload.wikimedia.org/",
-                        "https://thumb.wikimedia.org/",
-                    )
-                )
-                or not isinstance(source_url, str)
-                or not source_url.startswith("https://commons.wikimedia.org/wiki/")
+                not self.is_https_url(image_url)
+                or not self.is_https_url(source_url)
             ):
                 continue
 
-            metadata = image_info.get("extmetadata")
-            if not isinstance(metadata, dict):
-                metadata = {}
+            creator_url = item.get("creator_url")
+            license_url = item.get("license_url")
+            creator = item.get("creator")
+            license_name = item.get("license")
+            title = item.get("title")
             results.append(
                 PhotoResult(
-                    title=str(page.get("title") or "Foto do Wikimedia Commons")
-                    .removeprefix("File:"),
+                    title=self.clean_text(title, "Foto sem título"),
                     image_url=image_url,
                     source_url=source_url,
-                    artist=self.metadata_text(
-                        metadata, "Artist", "Autor não informado"
+                    creator=self.clean_text(creator, "Criador não informado"),
+                    creator_url=(
+                        creator_url
+                        if self.is_https_url(creator_url)
+                        else ""
                     ),
-                    license=self.metadata_text(
-                        metadata, "LicenseShortName", "Licença não informada"
+                    license=self.clean_text(
+                        " ".join(
+                            str(value)
+                            for value in (
+                                license_name,
+                                item.get("license_version"),
+                            )
+                            if value
+                        ),
+                        "Licença não informada",
+                    ),
+                    license_url=(
+                        license_url
+                        if self.is_https_url(license_url)
+                        else ""
                     ),
                 )
             )
-        return results, next_continuation
+        return results, next_page
+
+    @staticmethod
+    def clean_text(value: object, fallback: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            return fallback
+        text = html.unescape(re.sub(r"<[^>]*>", " ", value))
+        return " ".join(text.split()) or fallback
 
     @app_commands.command(
         name="buscar_foto",
-        description="Busca fotos no Wikimedia Commons com navegação pelos resultados",
+        description="Busca fotos no Openverse com navegação pelos resultados",
     )
     @app_commands.describe(foto="Termo ou descrição da foto que deseja encontrar")
     async def buscar_foto(self, interaction: discord.Interaction, foto: str) -> None:
@@ -307,10 +324,10 @@ class Fotos(commands.Cog):
         await interaction.response.defer(thinking=True)
         try:
             results, continuation = await self.search_photos(query)
-        except PhotoSearchError:
-            log.exception("Busca de fotos falhou ao consultar o Wikimedia Commons.")
+        except PhotoSearchError as error:
+            log.error("Busca de fotos no Openverse falhou: %s", error)
             return await interaction.followup.send(
-                "Não consegui buscar fotos agora. Tente novamente em alguns instantes.",
+                str(error),
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
