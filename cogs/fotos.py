@@ -13,6 +13,10 @@ log = logging.getLogger(__name__)
 
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
 COMMONS_API_TIMEOUT = aiohttp.ClientTimeout(total=20, connect=8)
+COMMONS_API_USER_AGENT = (
+    "SISTEMAS-HAKARI/1.0 "
+    "(https://github.com/tomatt4/SISTEMAS-HAKARI/issues; Discord bot)"
+)
 MAX_PHOTO_RESULTS = 50
 
 
@@ -202,7 +206,7 @@ class Fotos(commands.Cog):
         }
         if continuation is not None:
             params.update(continuation)
-        headers = {"User-Agent": "SISTEMAS-HAKARI Discord photo search"}
+        headers = {"User-Agent": COMMONS_API_USER_AGENT}
 
         try:
             async with aiohttp.ClientSession(
