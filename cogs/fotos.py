@@ -1,9 +1,13 @@
 import asyncio
 import html
 import logging
+import os
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from time import monotonic
+from typing import Final
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 import discord
@@ -12,13 +16,13 @@ from discord.ext import commands
 
 log = logging.getLogger(__name__)
 
-OPENVERSE_API_URL = "https://api.openverse.org/v1/images/"
-OPENVERSE_API_TIMEOUT = aiohttp.ClientTimeout(total=20, connect=8)
-OPENVERSE_USER_AGENT = (
-    "SISTEMAS-HAKARI/1.0 "
-    "(https://github.com/tomatt4/SISTEMAS-HAKARI/issues; Discord bot)"
-)
-RESULTS_PER_PAGE = 20
+PIXABAY_API_URL: Final = "https://pixabay.com/api/"
+PIXABAY_LICENSE_URL: Final = "https://pixabay.com/service/terms/"
+PIXABAY_API_TIMEOUT: Final = aiohttp.ClientTimeout(total=20, connect=8)
+RESULTS_PER_PAGE: Final = 200
+MAX_PIXABAY_RESULTS: Final = 500
+PHOTO_CACHE_TTL_SECONDS: Final = 24 * 60 * 60
+MAX_CACHED_SEARCH_PAGES: Final = 512
 
 
 class PhotoSearchError(Exception):
@@ -48,9 +52,9 @@ class PhotoResult:
             title=self.title[:256],
             url=self.source_url,
             description=(
-                f"**Fonte:** [Openverse](https://openverse.org/) · "
-                f"[Imagem original]({self.source_url})\n"
+                f"**Fotos fornecidas pelo [Pixabay](https://pixabay.com/)**\n"
                 f"**Criador:** {creator}\n"
+                f"**Imagem:** [Abrir no Pixabay]({self.source_url})\n"
                 f"**Licença:** {license_name}"
             ),
             color=discord.Color.blurple(),
@@ -59,7 +63,7 @@ class PhotoResult:
         embed.set_footer(
             text=(
                 f"Foto {index + 1} de {total}{'+' if has_more else ''} · "
-                "Fonte: Openverse"
+                "Fonte: Pixabay"
             )
         )
         return embed
@@ -138,10 +142,8 @@ class PhotoResultsView(discord.ui.View):
                     self.query,
                     self.continuation,
                 )
-            except PhotoSearchError:
-                log.exception(
-                    "Falha ao carregar mais resultados do Openverse."
-                )
+            except PhotoSearchError as error:
+                log.error("Falha ao carregar mais resultados do Pixabay: %s", error)
                 return await interaction.followup.send(
                     "Não consegui carregar mais fotos agora. Tente novamente.",
                     ephemeral=True,
@@ -174,22 +176,23 @@ class PhotoResultsView(discord.ui.View):
         )
 
     async def on_timeout(self) -> None:
-        for item in self.children:
-            if isinstance(item, discord.ui.Button):
-                item.disabled = True
         if self.message is None:
             return
         try:
-            await self.message.edit(view=self)
+            await self.message.delete()
         except discord.NotFound:
             return
         except (discord.Forbidden, discord.HTTPException):
-            log.exception("Não foi possível desativar os botões da busca de fotos.")
+            log.exception("Não foi possível remover os resultados temporários do Pixabay.")
 
 
 class Fotos(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self._cache: OrderedDict[
+            tuple[str, int],
+            tuple[float, tuple[PhotoResult, ...], int | None],
+        ] = OrderedDict()
 
     @staticmethod
     def is_https_url(value: object) -> bool:
@@ -206,26 +209,55 @@ class Fotos(commands.Cog):
         query: str,
         continuation: int | None = None,
     ) -> tuple[list[PhotoResult], int | None]:
+        current_page = continuation or 1
+        cache_key = (" ".join(query.casefold().split()), current_page)
+        now = monotonic()
+        expired_keys = [
+            key for key, (expires_at, _, _) in self._cache.items()
+            if expires_at <= now
+        ]
+        for key in expired_keys:
+            del self._cache[key]
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            self._cache.move_to_end(cache_key)
+            return list(cached[1]), cached[2]
+
+        api_key = os.getenv("PIXABAY_API_KEY", "").strip()
+        if not api_key:
+            raise PhotoSearchError(
+                "Configure PIXABAY_API_KEY nas variáveis de ambiente do bot."
+            )
+        if len(self._cache) >= MAX_CACHED_SEARCH_PAGES:
+            raise PhotoSearchError(
+                "O cache de buscas está cheio no momento. Tente novamente mais tarde."
+            )
+
         params = {
+            "key": api_key,
             "q": query,
-            "page_size": str(RESULTS_PER_PAGE),
-            "page": str(continuation or 1),
+            "image_type": "photo",
+            "safesearch": "true",
+            "lang": "pt",
+            "order": "popular",
+            "per_page": str(RESULTS_PER_PAGE),
+            "page": str(current_page),
         }
-        headers = {"User-Agent": OPENVERSE_USER_AGENT}
+        headers = {"User-Agent": "SISTEMAS-HAKARI/1.0 Discord photo search"}
 
         try:
             async with aiohttp.ClientSession(
-                timeout=OPENVERSE_API_TIMEOUT,
+                timeout=PIXABAY_API_TIMEOUT,
                 headers=headers,
             ) as session:
-                async with session.get(OPENVERSE_API_URL, params=params) as response:
-                    if response.status in {401, 403}:
+                async with session.get(PIXABAY_API_URL, params=params) as response:
+                    if response.status in {400, 401, 403}:
                         raise PhotoSearchError(
-                            "O Openverse recusou a busca. Tente novamente mais tarde."
+                            "O Pixabay recusou a chave ou a consulta. Confira PIXABAY_API_KEY."
                         )
                     if response.status == 429:
                         raise PhotoSearchError(
-                            "O limite de buscas do Openverse foi atingido. Tente novamente mais tarde."
+                            "O limite de buscas do Pixabay foi atingido. Tente novamente mais tarde."
                         )
                     response.raise_for_status()
                     payload = await response.json()
@@ -233,68 +265,64 @@ class Fotos(commands.Cog):
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
             raise PhotoSearchError(
-                f"Falha ao consultar a API Openverse ({type(error).__name__})."
+                f"Falha ao consultar a API Pixabay ({type(error).__name__})."
             ) from error
 
-        if not isinstance(payload, dict) or not isinstance(
-            payload.get("results"), list
-        ):
-            raise PhotoSearchError("O Openverse retornou uma resposta inválida.")
-
-        current_page = payload.get("page", continuation or 1)
-        if type(current_page) is not int or current_page < 1:
-            raise PhotoSearchError("O Openverse retornou uma página inválida.")
-        page_count = payload.get("page_count")
-        if type(page_count) is not int or page_count < 0:
-            raise PhotoSearchError("O Openverse retornou uma quantidade de páginas inválida.")
-        next_page = current_page + 1 if current_page < page_count else None
+        hits = payload.get("hits") if isinstance(payload, dict) else None
+        total_hits = payload.get("totalHits") if isinstance(payload, dict) else None
+        if not isinstance(hits, list) or type(total_hits) is not int or total_hits < 0:
+            raise PhotoSearchError("O Pixabay retornou uma resposta inválida.")
+        next_page = (
+            current_page + 1
+            if hits
+            and current_page * RESULTS_PER_PAGE
+            < min(total_hits, MAX_PIXABAY_RESULTS)
+            else None
+        )
 
         results = []
-        for item in payload["results"]:
+        for item in hits:
             if not isinstance(item, dict):
                 continue
-            image_url = item.get("thumbnail") or item.get("url")
-            source_url = item.get("foreign_landing_url") or item.get("url")
+            image_url = item.get("largeImageURL") or item.get("webformatURL")
+            source_url = item.get("pageURL")
             if (
                 not self.is_https_url(image_url)
                 or not self.is_https_url(source_url)
             ):
                 continue
+            image_host = urlsplit(image_url).hostname
+            source_host = urlsplit(source_url).hostname
+            if image_host not in {"pixabay.com", "cdn.pixabay.com"}:
+                continue
+            if source_host not in {"pixabay.com", "www.pixabay.com"}:
+                continue
 
-            creator_url = item.get("creator_url")
-            license_url = item.get("license_url")
-            creator = item.get("creator")
-            license_name = item.get("license")
-            title = item.get("title")
+            creator = item.get("user")
+            creator_id = item.get("user_id")
+            creator_url = (
+                f"https://pixabay.com/users/{quote(creator, safe='')}-{creator_id}/"
+                if isinstance(creator, str)
+                and creator
+                and type(creator_id) is int
+                else ""
+            )
             results.append(
                 PhotoResult(
-                    title=self.clean_text(title, "Foto sem título"),
+                    title=self.clean_text(item.get("tags"), "Foto do Pixabay"),
                     image_url=image_url,
                     source_url=source_url,
                     creator=self.clean_text(creator, "Criador não informado"),
-                    creator_url=(
-                        creator_url
-                        if self.is_https_url(creator_url)
-                        else ""
-                    ),
-                    license=self.clean_text(
-                        " ".join(
-                            str(value)
-                            for value in (
-                                license_name,
-                                item.get("license_version"),
-                            )
-                            if value
-                        ),
-                        "Licença não informada",
-                    ),
-                    license_url=(
-                        license_url
-                        if self.is_https_url(license_url)
-                        else ""
-                    ),
+                    creator_url=creator_url,
+                    license="Licença Pixabay",
+                    license_url=PIXABAY_LICENSE_URL,
                 )
             )
+        self._cache[cache_key] = (
+            monotonic() + PHOTO_CACHE_TTL_SECONDS,
+            tuple(results),
+            next_page,
+        )
         return results, next_page
 
     @staticmethod
@@ -306,7 +334,7 @@ class Fotos(commands.Cog):
 
     @app_commands.command(
         name="buscar_foto",
-        description="Busca fotos no Openverse com navegação pelos resultados",
+        description="Busca fotos no Pixabay com navegação pelos resultados",
     )
     @app_commands.describe(foto="Termo ou descrição da foto que deseja encontrar")
     async def buscar_foto(self, interaction: discord.Interaction, foto: str) -> None:
@@ -325,7 +353,7 @@ class Fotos(commands.Cog):
         try:
             results, continuation = await self.search_photos(query)
         except PhotoSearchError as error:
-            log.error("Busca de fotos no Openverse falhou: %s", error)
+            log.error("Busca de fotos no Pixabay falhou: %s", error)
             return await interaction.followup.send(
                 str(error),
                 ephemeral=True,
@@ -350,6 +378,7 @@ class Fotos(commands.Cog):
             embed=view.current_embed(),
             view=view,
             allowed_mentions=discord.AllowedMentions.none(),
+            ephemeral=True,
             wait=True,
         )
         view.message = message
