@@ -3,6 +3,7 @@ https://github.com/yt-dlp/yt-dlp/archive/master.tar.gz
 imageio-ffmpeg
 python-dotenv
 spotipy>=2.25,<3
+cryptography>=44
 flask
 asyncpg
 aiohttp

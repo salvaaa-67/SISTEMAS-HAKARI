@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import asyncpg
 import html
 import os
 import re
@@ -13,15 +14,17 @@ from urllib.parse import urlparse
 
 import discord
 import spotipy
+from cryptography.fernet import Fernet, InvalidToken
 from discord import app_commands
 from discord.ext import commands
 from flask import Response, request
 from spotipy.cache_handler import CacheHandler
-from spotipy.exceptions import SpotifyException
+from spotipy.exceptions import SpotifyException, SpotifyOauthError
 from spotipy.oauth2 import SpotifyOAuth
 
 import keep_alive
 from .components_v2 import ComponentsV2View, components_v2
+from .database import Pool, create_pool
 
 
 SPOTIFY_SCOPES = (
@@ -36,7 +39,8 @@ SPOTIFY_PLAYLIST_URL = re.compile(r"^[A-Za-z0-9]{22}$")
 
 
 class MemoryTokenCache(CacheHandler):
-    def __init__(self) -> None:
+    def __init__(self, user_id: int) -> None:
+        self.user_id = user_id
         self._token: dict[str, Any] | None = None
         self._lock = threading.RLock()
 
@@ -45,12 +49,28 @@ class MemoryTokenCache(CacheHandler):
             return self._token.copy() if self._token else None
 
     def save_token_to_cache(self, token_info: dict[str, Any]) -> None:
+        token = token_info.copy()
         with self._lock:
-            self._token = token_info.copy()
+            refresh_token = token.get("refresh_token")
+            if not refresh_token and self._token is not None:
+                refresh_token = self._token.get("refresh_token")
+                if refresh_token:
+                    token["refresh_token"] = refresh_token
+        if not refresh_token:
+            raise TokenPersistenceError(
+                "O Spotify não forneceu um token de renovação para persistir."
+            )
+        _persist_refresh_token_sync(self.user_id, refresh_token)
+        with self._lock:
+            self._token = token
 
     def delete_cached_token(self) -> None:
         with self._lock:
             self._token = None
+
+
+class TokenPersistenceError(RuntimeError):
+    pass
 
 
 @dataclass
@@ -64,6 +84,11 @@ _lock = threading.RLock()
 _token_caches: dict[int, MemoryTokenCache] = {}
 _oauth_by_user: dict[int, SpotifyOAuth] = {}
 _pending_authorizations: dict[str, PendingAuthorization] = {}
+_token_pool: Pool | None = None
+_token_fernet: Fernet | None = None
+_token_loop: asyncio.AbstractEventLoop | None = None
+_token_loop_thread_id: int | None = None
+_token_store_error: str | None = None
 
 
 def _spotify_configuration() -> tuple[str, str, str] | None:
@@ -90,8 +115,159 @@ def _create_oauth(cache_handler: MemoryTokenCache) -> SpotifyOAuth:
     )
 
 
+async def _store_refresh_token(user_id: int, refresh_token: str) -> None:
+    if _token_pool is None or _token_fernet is None:
+        raise TokenPersistenceError("O armazenamento seguro não foi inicializado.")
+    encrypted_token = _token_fernet.encrypt(
+        refresh_token.encode("utf-8")
+    ).decode("ascii")
+    try:
+        await _token_pool.execute(
+            """
+            INSERT INTO spotify_refresh_tokens (
+                discord_user_id, encrypted_refresh_token, updated_at
+            )
+            VALUES ($1, $2, NOW())
+            ON CONFLICT (discord_user_id) DO UPDATE SET
+                encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
+                updated_at = NOW()
+            """,
+            user_id,
+            encrypted_token,
+        )
+    except (
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        OSError,
+        TimeoutError,
+    ) as error:
+        raise TokenPersistenceError(
+            "Não foi possível salvar o token Spotify criptografado."
+        ) from error
+
+
+def _persist_refresh_token_sync(user_id: int, refresh_token: str) -> None:
+    loop = _token_loop
+    if (
+        loop is None
+        or loop.is_closed()
+        or _token_loop_thread_id == threading.get_ident()
+    ):
+        raise TokenPersistenceError(
+            "O armazenamento seguro Spotify não está pronto para persistir tokens."
+        )
+    try:
+        future = asyncio.run_coroutine_threadsafe(
+            _store_refresh_token(user_id, refresh_token),
+            loop,
+        )
+    except RuntimeError as error:
+        raise TokenPersistenceError(
+            "O armazenamento seguro Spotify não está disponível."
+        ) from error
+    try:
+        future.result(timeout=30)
+    except TimeoutError as error:
+        future.cancel()
+        raise TokenPersistenceError(
+            "A gravação segura do token Spotify expirou."
+        ) from error
+
+
+async def _delete_refresh_token(user_id: int) -> None:
+    if _token_pool is None:
+        raise TokenPersistenceError("O armazenamento seguro não foi inicializado.")
+    try:
+        await _token_pool.execute(
+            "DELETE FROM spotify_refresh_tokens WHERE discord_user_id = $1",
+            user_id,
+        )
+    except (
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        OSError,
+        TimeoutError,
+    ) as error:
+        raise TokenPersistenceError(
+            "Não foi possível remover o token Spotify inválido do banco."
+        ) from error
+
+
+async def _initialize_token_store() -> None:
+    global _token_pool, _token_fernet, _token_loop, _token_loop_thread_id
+    global _token_store_error
+
+    encryption_key = os.getenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", "").strip()
+    if not encryption_key:
+        raise TokenPersistenceError(
+            "A variável SPOTIFY_TOKEN_ENCRYPTION_KEY não está configurada."
+        )
+    try:
+        fernet = Fernet(encryption_key.encode("ascii"))
+    except (ValueError, UnicodeEncodeError) as error:
+        raise TokenPersistenceError(
+            "SPOTIFY_TOKEN_ENCRYPTION_KEY não é uma chave Fernet válida."
+        ) from error
+
+    if _spotify_configuration() is None:
+        raise TokenPersistenceError(
+            "As variáveis SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET e "
+            "SPOTIFY_REDIRECT_URI precisam estar configuradas."
+        )
+
+    pool = await create_pool()
+    await pool.execute(
+        """
+        CREATE TABLE IF NOT EXISTS spotify_refresh_tokens (
+            discord_user_id BIGINT PRIMARY KEY,
+            encrypted_refresh_token TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+    rows = await pool.fetch(
+        "SELECT discord_user_id, encrypted_refresh_token "
+        "FROM spotify_refresh_tokens"
+    )
+
+    restored: list[tuple[int, str, SpotifyOAuth, MemoryTokenCache]] = []
+    for row in rows:
+        user_id = int(row["discord_user_id"])
+        try:
+            refresh_token = fernet.decrypt(
+                row["encrypted_refresh_token"].encode("ascii")
+            ).decode("utf-8")
+        except (InvalidToken, UnicodeEncodeError, UnicodeDecodeError) as error:
+            raise TokenPersistenceError(
+                "Não foi possível descriptografar um token Spotify. "
+                "Verifique se SPOTIFY_TOKEN_ENCRYPTION_KEY não foi alterada."
+            ) from error
+
+        cache_handler = MemoryTokenCache(user_id)
+        cache_handler._token = {
+            "access_token": "",
+            "expires_at": 0,
+            "refresh_token": refresh_token,
+            "scope": SPOTIFY_SCOPES,
+            "token_type": "Bearer",
+        }
+        restored.append(
+            (user_id, refresh_token, _create_oauth(cache_handler), cache_handler)
+        )
+
+    _token_pool = pool
+    _token_fernet = fernet
+    _token_loop = asyncio.get_running_loop()
+    _token_loop_thread_id = threading.get_ident()
+    with _lock:
+        for user_id, _, oauth, cache_handler in restored:
+            _token_caches[user_id] = cache_handler
+            _oauth_by_user[user_id] = oauth
+    _token_store_error = None
+
+
 def _new_authorization(user_id: int) -> str:
-    cache_handler = MemoryTokenCache()
+    cache_handler = MemoryTokenCache(user_id)
     oauth = _create_oauth(cache_handler)
     state = secrets.token_urlsafe(32)
     authorization_url = oauth.get_authorize_url(state=state)
@@ -309,7 +485,17 @@ def handle_spotify_callback() -> Response:
             as_dict=True,
             check_cache=False,
         )
-    except SpotifyException:
+    except TokenPersistenceError as error:
+        print(
+            f"[SPOTIFY] Não foi possível persistir o token OAuth: {error}",
+            flush=True,
+        )
+        return _callback_response(
+            "O login foi autorizado, mas não foi possível salvar a conexão com segurança. "
+            "Avise o administrador do bot e tente novamente mais tarde.",
+            503,
+        )
+    except (SpotifyException, SpotifyOauthError):
         return _callback_response(
             "Não foi possível concluir a conexão com o Spotify. Volte ao Discord e tente novamente.",
             502,
@@ -536,7 +722,10 @@ class SpotifySearchModal(discord.ui.Modal):
                     context_uri=f"spotify:playlist:{playlist_id}",
                 )
                 embed = self.cog.playlist_embed(details, matched_by_name)
-        except SpotifyException as error:
+        except TokenPersistenceError as error:
+            await self.cog.report_persistence_error(interaction, error)
+            return
+        except (SpotifyException, SpotifyOauthError) as error:
             await self.cog.report_spotify_error(interaction, error)
             return
 
@@ -564,6 +753,19 @@ class Spotify(commands.Cog):
     async def require_spotify(
         self, interaction: discord.Interaction
     ) -> spotipy.Spotify | None:
+        if _token_store_error:
+            await self.send_embed(
+                interaction,
+                _spotify_embed(
+                    "Conexão Spotify indisponível",
+                    "O armazenamento seguro de conexões não está pronto. "
+                    "O administrador deve conferir o banco de dados e "
+                    "SPOTIFY_TOKEN_ENCRYPTION_KEY.",
+                    color=discord.Color.red(),
+                ),
+            )
+            return None
+
         client = _spotify_client(interaction.user.id)
         if client is None:
             await self.send_embed(
@@ -577,16 +779,40 @@ class Spotify(commands.Cog):
             )
         return client
 
-    async def report_spotify_error(
-        self, interaction: discord.Interaction, error: SpotifyException
+    async def report_persistence_error(
+        self, interaction: discord.Interaction, error: TokenPersistenceError
     ) -> None:
-        if error.http_status == 401:
+        print(f"[SPOTIFY] Erro no armazenamento de tokens: {error}", flush=True)
+        await self.send_embed(
+            interaction,
+            _spotify_embed(
+                "Conexão não salva",
+                "Não foi possível guardar a conexão Spotify com segurança. "
+                "A ação não foi concluída; tente novamente mais tarde.",
+                color=discord.Color.red(),
+            ),
+        )
+
+    async def report_spotify_error(
+        self,
+        interaction: discord.Interaction,
+        error: SpotifyException | SpotifyOauthError,
+    ) -> None:
+        if isinstance(error, SpotifyOauthError):
+            if error.error in {"invalid_grant", "invalid_token"}:
+                await self.discard_session(interaction.user.id)
+                message = (
+                    "A autorização Spotify expirou ou foi revogada. "
+                    "Use `/spotify` para conectar sua conta novamente."
+                )
+            else:
+                message = (
+                    "O Spotify recusou a autorização. O administrador deve "
+                    "verificar as credenciais e configurações do app."
+                )
+        elif error.http_status == 401:
             user_id = interaction.user.id
-            with _lock:
-                cache_handler = _token_caches.get(user_id)
-                _oauth_by_user.pop(user_id, None)
-            if cache_handler is not None:
-                cache_handler.delete_cached_token()
+            await self.discard_session(user_id)
             message = "Sua sessão Spotify expirou. Use `/spotify` para fazer login novamente."
         elif error.http_status == 403:
             message = (
@@ -609,6 +835,17 @@ class Spotify(commands.Cog):
                 color=discord.Color.red(),
             ),
         )
+
+    async def discard_session(self, user_id: int) -> None:
+        with _lock:
+            cache_handler = _token_caches.get(user_id)
+            _oauth_by_user.pop(user_id, None)
+        if cache_handler is not None:
+            cache_handler.delete_cached_token()
+        try:
+            await _delete_refresh_token(user_id)
+        except TokenPersistenceError as error:
+            print(f"[SPOTIFY] Não foi possível remover token inválido: {error}", flush=True)
 
     def track_embed(
         self, track: dict[str, Any], description: str
@@ -767,7 +1004,10 @@ class Spotify(commands.Cog):
                 action = "retomada"
                 description = "O Spotify retomou a reprodução."
             panel = await self.control_panel(interaction.user.id, client)
-        except SpotifyException as error:
+        except TokenPersistenceError as error:
+            await self.report_persistence_error(interaction, error)
+            return
+        except (SpotifyException, SpotifyOauthError) as error:
             await self.report_spotify_error(interaction, error)
             return
 
@@ -788,7 +1028,10 @@ class Spotify(commands.Cog):
         try:
             await asyncio.to_thread(client.next_track)
             panel = await self.control_panel(interaction.user.id, client)
-        except SpotifyException as error:
+        except TokenPersistenceError as error:
+            await self.report_persistence_error(interaction, error)
+            return
+        except (SpotifyException, SpotifyOauthError) as error:
             await self.report_spotify_error(interaction, error)
             return
 
@@ -810,7 +1053,10 @@ class Spotify(commands.Cog):
         await interaction.response.defer()
         try:
             panel = await self.control_panel(interaction.user.id, client)
-        except SpotifyException as error:
+        except TokenPersistenceError as error:
+            await self.report_persistence_error(interaction, error)
+            return
+        except (SpotifyException, SpotifyOauthError) as error:
             await self.report_spotify_error(interaction, error)
             return
         await interaction.edit_original_response(view=panel)
@@ -820,6 +1066,19 @@ class Spotify(commands.Cog):
         description="Abre o painel para conectar e controlar sua conta Spotify",
     )
     async def spotify_status(self, interaction: discord.Interaction) -> None:
+        if _token_store_error:
+            await self.send_embed(
+                interaction,
+                _spotify_embed(
+                    "Conexão Spotify indisponível",
+                    "O armazenamento seguro de conexões não está pronto. "
+                    "O administrador deve conferir o banco de dados e "
+                    "SPOTIFY_TOKEN_ENCRYPTION_KEY.",
+                    color=discord.Color.red(),
+                ),
+            )
+            return
+
         client = _spotify_client(interaction.user.id)
         if client is None:
             if _spotify_configuration() is None:
@@ -862,12 +1121,33 @@ class Spotify(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         try:
             panel = await self.control_panel(interaction.user.id, client)
-        except SpotifyException as error:
+        except TokenPersistenceError as error:
+            await self.report_persistence_error(interaction, error)
+            return
+        except (SpotifyException, SpotifyOauthError) as error:
             await self.report_spotify_error(interaction, error)
             return
         await interaction.followup.send(view=panel, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:
+    global _token_store_error
+    try:
+        await _initialize_token_store()
+    except (
+        TokenPersistenceError,
+        RuntimeError,
+        ValueError,
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        OSError,
+        TimeoutError,
+    ) as error:
+        _token_store_error = f"{type(error).__name__}: {error}"
+        print(
+            "[SPOTIFY] Persistência desativada; verifique DATABASE_URL, "
+            f"SPOTIFY_TOKEN_ENCRYPTION_KEY e as credenciais Spotify: {error}",
+            flush=True,
+        )
     keep_alive.spotify_callback_handler = handle_spotify_callback
     await bot.add_cog(Spotify(bot))
