@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import os
 import re
 import secrets
@@ -20,6 +21,7 @@ from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
 
 import keep_alive
+from .components_v2 import ComponentsV2View, components_v2
 
 
 SPOTIFY_SCOPES = (
@@ -144,8 +146,132 @@ def _playlist_id(value: str) -> str | None:
     return candidate if SPOTIFY_PLAYLIST_URL.fullmatch(candidate) else None
 
 
+def _format_duration(milliseconds: int | None) -> str:
+    if not isinstance(milliseconds, int) or milliseconds < 0:
+        return "Não informado"
+    minutes, seconds = divmod(milliseconds // 1000, 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def _spotify_embed(
+    title: str,
+    description: str,
+    *,
+    color: discord.Color | None = None,
+    url: str | None = None,
+) -> discord.Embed:
+    embed = discord.Embed(
+        title=title,
+        description=description,
+        color=color or discord.Color.green(),
+        url=url,
+    )
+    embed.set_author(name="Spotify")
+    embed.set_footer(text="Integração Spotify • HAKARI")
+    return embed
+
+
+async def _find_playlist(
+    client: spotipy.Spotify, query: str
+) -> tuple[str, dict[str, Any], bool] | None:
+    playlist_id = _playlist_id(query)
+    matched_by_name = playlist_id is None
+    if matched_by_name:
+        if "://" in query or query.startswith("spotify:"):
+            return None
+        results = await asyncio.to_thread(
+            client.search, q=query, type="playlist", limit=10
+        )
+        items = results.get("playlists", {}).get("items", []) or []
+        items = [item for item in items if item]
+        if not items:
+            return None
+
+        exact_matches = [
+            item
+            for item in items
+            if str(item.get("name") or "").casefold() == query.casefold()
+        ]
+        playlist_id = (exact_matches or items)[0].get("id")
+        if not playlist_id:
+            return None
+
+    details = await asyncio.to_thread(
+        client.playlist,
+        playlist_id,
+        fields=(
+            "name,description,images,tracks.total,owner.display_name,"
+            "public,external_urls"
+        ),
+    )
+    return playlist_id, details, matched_by_name
+
+
 def _callback_response(message: str, status: int = 200) -> Response:
-    return Response(message, status=status, mimetype="text/plain; charset=utf-8")
+    success = status < 400
+    title = "Conta conectada!" if success else "Conexão não concluída"
+    status_text = "AUTORIZAÇÃO CONCLUÍDA" if success else "NÃO FOI POSSÍVEL AUTORIZAR"
+    accent = "#1db954" if success else "#e56b6f"
+    symbol = "&#10003;" if success else "!"
+    safe_message = html.escape(message)
+    page = f"""<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101820">
+  <title>{title} | HAKARI Spotify</title>
+  <style>
+    :root {{ color-scheme: light; font-family: Inter, "Segoe UI", Arial, sans-serif; }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      min-height: 100vh; margin: 0; padding: 24px;
+      display: grid; place-items: center;
+      background: radial-gradient(ellipse at 15% 10%, #243b45 0, transparent 42%),
+                  linear-gradient(145deg, #101820, #17242c 62%, #101820);
+      color: #17212b;
+    }}
+    main {{
+      width: min(100%, 520px); padding: clamp(28px, 7vw, 48px);
+      border: 1px solid rgba(255,255,255,.55); border-radius: 24px;
+      background: #fff; box-shadow: 0 28px 80px rgba(0,0,0,.32);
+    }}
+    .brand {{ color: #687681; font-size: .76rem; font-weight: 800;
+      letter-spacing: .16em; text-transform: uppercase; }}
+    .mark {{
+      width: 64px; height: 64px; margin: 30px 0 22px;
+      display: grid; place-items: center; border-radius: 20px;
+      background: {accent}; color: #fff; font-size: 2rem; font-weight: 700;
+      box-shadow: 0 10px 24px {accent}44;
+    }}
+    .eyebrow {{ color: {accent}; font-size: .7rem; font-weight: 800;
+      letter-spacing: .12em; }}
+    h1 {{ margin: 10px 0 14px; color: #15212b;
+      font-size: clamp(1.8rem, 7vw, 2.45rem); letter-spacing: -.045em; }}
+    p {{ margin: 0; color: #586571; font-size: 1rem; line-height: 1.7; }}
+    .next {{ margin-top: 28px; padding-top: 20px;
+      border-top: 1px solid #e8edf0; color: #81909b; font-size: .82rem; }}
+    a {{ display: inline-flex; align-items: center; justify-content: center;
+      min-height: 46px; margin-top: 24px; padding: 0 20px;
+      border-radius: 12px; background: #15212b; color: #fff;
+      font-size: .92rem; font-weight: 700; text-decoration: none; }}
+    a:hover {{ background: #263a46; }}
+    a:focus-visible {{ outline: 3px solid {accent}; outline-offset: 3px; }}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">HAKARI <span aria-hidden="true">×</span> Spotify</div>
+    <div class="mark" aria-hidden="true">{symbol}</div>
+    <div class="eyebrow">{status_text}</div>
+    <h1>{title}</h1>
+    <p role="status" aria-live="polite">{safe_message}</p>
+    <div class="next">Você pode fechar esta página e continuar no Discord.</div>
+    <a href="https://discord.com/app">Voltar ao Discord</a>
+  </main>
+</body>
+</html>"""
+    return Response(page, status=status, mimetype="text/html; charset=utf-8")
 
 
 def handle_spotify_callback() -> Response:
@@ -202,18 +328,252 @@ def handle_spotify_callback() -> Response:
     )
 
 
+class SpotifyControlView(ComponentsV2View):
+    def __init__(self, cog: Spotify, user_id: int) -> None:
+        super().__init__(timeout=900)
+        self.cog = cog
+        self.user_id = user_id
+        self.add_control(
+            "Tocar música",
+            discord.ButtonStyle.primary,
+            "spotify:play_track",
+            self.play_track,
+            row=0,
+        )
+        self.add_control(
+            "Playlist",
+            discord.ButtonStyle.primary,
+            "spotify:play_playlist",
+            self.play_playlist,
+            row=0,
+        )
+        self.add_control(
+            "⏯️ Pausar / retomar",
+            discord.ButtonStyle.success,
+            "spotify:toggle_playback",
+            self.toggle_playback,
+            row=1,
+        )
+        self.add_control(
+            "⏭️ Pular",
+            discord.ButtonStyle.secondary,
+            "spotify:skip",
+            self.skip,
+            row=1,
+        )
+        self.add_control(
+            "🔄 Atualizar",
+            discord.ButtonStyle.secondary,
+            "spotify:refresh",
+            self.refresh,
+            row=1,
+        )
+
+    def add_control(
+        self,
+        label: str,
+        style: discord.ButtonStyle,
+        custom_id: str,
+        callback: Any,
+        *,
+        row: int,
+    ) -> None:
+        button = discord.ui.Button(
+            label=label,
+            style=style,
+            custom_id=custom_id,
+            row=row,
+        )
+        button.callback = callback
+        self.add_item(button)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                "Este painel Spotify pertence a outra pessoa. Use `/spotify` para abrir o seu.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def play_track(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(
+            SpotifySearchModal(
+                self.cog,
+                self.user_id,
+                "track",
+            )
+        )
+
+    async def play_playlist(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(
+            SpotifySearchModal(
+                self.cog,
+                self.user_id,
+                "playlist",
+            )
+        )
+
+    async def toggle_playback(self, interaction: discord.Interaction) -> None:
+        await self.cog.toggle_playback(interaction)
+
+    async def skip(self, interaction: discord.Interaction) -> None:
+        await self.cog.skip_track(interaction)
+
+    async def refresh(self, interaction: discord.Interaction) -> None:
+        await self.cog.refresh_controls(interaction)
+
+
+class SpotifySearchModal(discord.ui.Modal):
+    def __init__(
+        self,
+        cog: Spotify,
+        user_id: int,
+        search_type: str,
+    ) -> None:
+        title = (
+            "Tocar música no Spotify"
+            if search_type == "track"
+            else "Buscar playlist no Spotify"
+        )
+        super().__init__(title=title, timeout=300)
+        self.cog = cog
+        self.user_id = user_id
+        self.search_type = search_type
+        self.query = discord.ui.TextInput(
+            label=(
+                "Nome da música ou artista"
+                if search_type == "track"
+                else "Nome, link ou ID da playlist"
+            ),
+            placeholder=(
+                "Ex.: artista e nome da música"
+                if search_type == "track"
+                else "Ex.: minha playlist ou link do Spotify"
+            ),
+            max_length=100,
+        )
+        self.add_item(self.query)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.user_id:
+            await self.cog.send_embed(
+                interaction,
+                _spotify_embed(
+                    "Ação não autorizada",
+                    "Este formulário pertence a outra pessoa.",
+                    color=discord.Color.red(),
+                ),
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        client = _spotify_client(self.user_id)
+        if client is None:
+            await self.cog.send_embed(
+                interaction,
+                _spotify_embed(
+                    "Conecte sua conta",
+                    "Sua conta Spotify não está conectada. Use `/spotify` para entrar ou criar uma conta.",
+                    color=discord.Color.orange(),
+                ),
+            )
+            return
+
+        query = self.query.value.strip()
+        if not query:
+            await self.cog.send_embed(
+                interaction,
+                _spotify_embed(
+                    "Busca vazia",
+                    "Digite o nome da música ou playlist, ou informe o link/ID.",
+                    color=discord.Color.orange(),
+                ),
+            )
+            return
+
+        try:
+            if self.search_type == "track":
+                results = await asyncio.to_thread(
+                    client.search, q=query, type="track", limit=1
+                )
+                tracks = results.get("tracks", {}).get("items", [])
+                if not tracks:
+                    await self.cog.send_embed(
+                        interaction,
+                        _spotify_embed(
+                            "Música não encontrada",
+                            f"Não encontrei resultados no Spotify para **{query}**.",
+                            color=discord.Color.orange(),
+                        ),
+                    )
+                    return
+                track = tracks[0]
+                await asyncio.to_thread(
+                    client.start_playback, uris=[track["uri"]]
+                )
+                embed = self.cog.track_embed(
+                    track,
+                    "A reprodução foi iniciada no dispositivo Spotify ativo.",
+                )
+            else:
+                found_playlist = await _find_playlist(client, query)
+                if found_playlist is None:
+                    await self.cog.send_embed(
+                        interaction,
+                        _spotify_embed(
+                            "Playlist não encontrada",
+                            "Não encontrei uma playlist correspondente. Informe um nome, link ou ID válido.",
+                            color=discord.Color.orange(),
+                        ),
+                    )
+                    return
+                playlist_id, details, matched_by_name = found_playlist
+                await asyncio.to_thread(
+                    client.start_playback,
+                    context_uri=f"spotify:playlist:{playlist_id}",
+                )
+                embed = self.cog.playlist_embed(details, matched_by_name)
+        except SpotifyException as error:
+            await self.cog.report_spotify_error(interaction, error)
+            return
+
+        embed.add_field(
+            name="Painel",
+            value="Use **Atualizar** para sincronizar os controles com a reprodução.",
+            inline=False,
+        )
+        await self.cog.send_embed(interaction, embed)
+
+
 class Spotify(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    async def send_embed(
+        self, interaction: discord.Interaction, embed: discord.Embed
+    ) -> None:
+        view = components_v2(embed)
+        if interaction.response.is_done():
+            await interaction.followup.send(view=view, ephemeral=True)
+        else:
+            await interaction.response.send_message(view=view, ephemeral=True)
 
     async def require_spotify(
         self, interaction: discord.Interaction
     ) -> spotipy.Spotify | None:
         client = _spotify_client(interaction.user.id)
         if client is None:
-            await interaction.response.send_message(
-                "Sua conta Spotify não está conectada. Use `/spotify` para fazer login ou criar uma conta e conectá-la ao bot.",
-                ephemeral=True,
+            await self.send_embed(
+                interaction,
+                _spotify_embed(
+                    "Conecte sua conta",
+                    "Este comando precisa de uma conta Spotify conectada. "
+                    "Use `/spotify` para entrar ou criar sua conta e autorizar o bot.",
+                    color=discord.Color.orange(),
+                ),
             )
         return client
 
@@ -241,165 +601,271 @@ class Spotify(commands.Cog):
         else:
             message = "Não foi possível concluir a ação no Spotify. Tente novamente mais tarde."
 
-        if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
+        await self.send_embed(
+            interaction,
+            _spotify_embed(
+                "Não foi possível concluir a ação",
+                message,
+                color=discord.Color.red(),
+            ),
+        )
+
+    def track_embed(
+        self, track: dict[str, Any], description: str
+    ) -> discord.Embed:
+        artists = ", ".join(
+            artist["name"] for artist in track.get("artists", [])
+        )
+        embed = _spotify_embed(
+            track.get("name", "Música desconhecida"),
+            description,
+            url=track.get("external_urls", {}).get("spotify"),
+        )
+        embed.add_field(
+            name="Artista(s)", value=artists or "Não informado", inline=True
+        )
+        embed.add_field(
+            name="Álbum",
+            value=track.get("album", {}).get("name", "Não informado"),
+            inline=True,
+        )
+        embed.add_field(
+            name="Duração",
+            value=_format_duration(track.get("duration_ms")),
+            inline=True,
+        )
+        images = track.get("album", {}).get("images", [])
+        if images:
+            embed.set_thumbnail(url=images[0]["url"])
+        return embed
+
+    def playlist_embed(
+        self, details: dict[str, Any], matched_by_name: bool
+    ) -> discord.Embed:
+        embed = _spotify_embed(
+            details.get("name", "Playlist do Spotify"),
+            (
+                "Playlist encontrada pelo nome e reprodução iniciada."
+                if matched_by_name
+                else "Reprodução da playlist iniciada."
+            ),
+            url=details.get("external_urls", {}).get("spotify"),
+        )
+        owner = details.get("owner") or {}
+        embed.add_field(
+            name="Criada por",
+            value=owner.get("display_name", "Não informado"),
+            inline=True,
+        )
+        total_tracks = (details.get("tracks") or {}).get("total")
+        embed.add_field(
+            name="Faixas",
+            value=str(total_tracks) if total_tracks is not None else "Não informado",
+            inline=True,
+        )
+        visibility = details.get("public")
+        embed.add_field(
+            name="Visibilidade",
+            value=(
+                "Pública"
+                if visibility is True
+                else "Privada"
+                if visibility is False
+                else "Não informada"
+            ),
+            inline=True,
+        )
+        description = details.get("description")
+        if description:
+            embed.add_field(name="Descrição", value=description[:1024], inline=False)
+        images = details.get("images") or []
+        if images:
+            embed.set_thumbnail(url=images[0]["url"])
+        return embed
+
+    async def control_panel(
+        self, user_id: int, client: spotipy.Spotify
+    ) -> ComponentsV2View:
+        current = await asyncio.to_thread(client.current_user_playing_track)
+        item = current.get("item") if current else None
+        is_playing = bool(current and current.get("is_playing") and item)
+
+        if item:
+            artists = ", ".join(
+                artist["name"] for artist in item.get("artists", [])
+            )
+            embed = _spotify_embed(
+                item.get("name", "Música desconhecida"),
+                (
+                    "Tocando agora"
+                    if is_playing
+                    else "A reprodução está pausada no Spotify."
+                ),
+                color=(
+                    discord.Color.green()
+                    if is_playing
+                    else discord.Color.orange()
+                ),
+                url=item.get("external_urls", {}).get("spotify"),
+            )
+            embed.add_field(
+                name="Artista(s)",
+                value=artists or "Não informado",
+                inline=True,
+            )
+            embed.add_field(
+                name="Álbum",
+                value=item.get("album", {}).get("name", "Não informado"),
+                inline=True,
+            )
+            embed.add_field(
+                name="Duração",
+                value=_format_duration(item.get("duration_ms")),
+                inline=True,
+            )
+            progress = current.get("progress_ms")
+            if isinstance(progress, int):
+                embed.add_field(
+                    name="Progresso",
+                    value=(
+                        f"{_format_duration(progress)} / "
+                        f"{_format_duration(item.get('duration_ms'))}"
+                    ),
+                    inline=True,
+                )
+            album_images = item.get("album", {}).get("images", [])
+            if album_images:
+                embed.set_thumbnail(url=album_images[0]["url"])
         else:
-            await interaction.response.send_message(message, ephemeral=True)
+            embed = _spotify_embed(
+                "Nenhuma música ativa",
+                "Use os botões abaixo para tocar uma música ou playlist. "
+                "A reprodução será controlada no seu dispositivo Spotify ativo.",
+                color=discord.Color.blurple(),
+            )
+
+        controls = SpotifyControlView(self, user_id)
+        return components_v2(embed, view=controls)
+
+    async def toggle_playback(
+        self, interaction: discord.Interaction
+    ) -> None:
+        client = await self.require_spotify(interaction)
+        if client is None:
+            return
+        await interaction.response.defer()
+        try:
+            current = await asyncio.to_thread(
+                client.current_user_playing_track
+            )
+            if current and current.get("is_playing"):
+                await asyncio.to_thread(client.pause_playback)
+                action = "pausada"
+                description = "O Spotify pausou a reprodução."
+            else:
+                await asyncio.to_thread(client.start_playback)
+                action = "retomada"
+                description = "O Spotify retomou a reprodução."
+            panel = await self.control_panel(interaction.user.id, client)
+        except SpotifyException as error:
+            await self.report_spotify_error(interaction, error)
+            return
+
+        await interaction.edit_original_response(view=panel)
+        await self.send_embed(
+            interaction,
+            _spotify_embed(
+                f"Reprodução {action}",
+                description,
+            ),
+        )
+
+    async def skip_track(self, interaction: discord.Interaction) -> None:
+        client = await self.require_spotify(interaction)
+        if client is None:
+            return
+        await interaction.response.defer()
+        try:
+            await asyncio.to_thread(client.next_track)
+            panel = await self.control_panel(interaction.user.id, client)
+        except SpotifyException as error:
+            await self.report_spotify_error(interaction, error)
+            return
+
+        await interaction.edit_original_response(view=panel)
+        await self.send_embed(
+            interaction,
+            _spotify_embed(
+                "Próxima faixa",
+                "O Spotify avançou para a próxima música.",
+            ),
+        )
+
+    async def refresh_controls(
+        self, interaction: discord.Interaction
+    ) -> None:
+        client = await self.require_spotify(interaction)
+        if client is None:
+            return
+        await interaction.response.defer()
+        try:
+            panel = await self.control_panel(interaction.user.id, client)
+        except SpotifyException as error:
+            await self.report_spotify_error(interaction, error)
+            return
+        await interaction.edit_original_response(view=panel)
 
     @app_commands.command(
         name="spotify",
-        description="Conecta sua conta Spotify ou mostra o que está tocando",
+        description="Abre o painel para conectar e controlar sua conta Spotify",
     )
     async def spotify_status(self, interaction: discord.Interaction) -> None:
         client = _spotify_client(interaction.user.id)
         if client is None:
             if _spotify_configuration() is None:
-                await interaction.response.send_message(
-                    "A integração Spotify ainda não foi configurada pelo administrador do bot.",
-                    ephemeral=True,
+                await self.send_embed(
+                    interaction,
+                    _spotify_embed(
+                        "Spotify indisponível",
+                        "A integração ainda não foi configurada pelo administrador do bot.",
+                        color=discord.Color.orange(),
+                    ),
                 )
                 return
             try:
                 authorization_url = _new_authorization(interaction.user.id)
             except RuntimeError as error:
-                await interaction.response.send_message(str(error), ephemeral=True)
-                return
-            await interaction.response.send_message(
-                "Para usar os comandos Spotify, conecte sua conta neste link. "
-                "Faça login ou crie uma conta Spotify e autorize o bot:\n"
-                f"{authorization_url}",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True)
-        try:
-            current = await asyncio.to_thread(client.current_user_playing_track)
-        except SpotifyException as error:
-            await self.report_spotify_error(interaction, error)
-            return
-
-        item = current.get("item") if current else None
-        if not current or not current.get("is_playing") or not item:
-            await interaction.followup.send(
-                "Sua conta está conectada, mas não há música tocando no momento.",
-                ephemeral=True,
-            )
-            return
-
-        artists = ", ".join(artist["name"] for artist in item.get("artists", []))
-        embed = discord.Embed(
-            title=item.get("name", "Música desconhecida"),
-            description=f"Artista(s): {artists or 'desconhecido'}",
-            color=discord.Color.green(),
-        )
-        album_images = item.get("album", {}).get("images", [])
-        if album_images:
-            embed.set_thumbnail(url=album_images[0]["url"])
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
-    @app_commands.command(name="spotify_tocar", description="Toca uma música no Spotify")
-    @app_commands.describe(busca="Nome da música, artista ou trecho da letra")
-    async def spotify_play(
-        self, interaction: discord.Interaction, busca: str
-    ) -> None:
-        client = await self.require_spotify(interaction)
-        if client is None:
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            results = await asyncio.to_thread(
-                client.search, q=busca, type="track", limit=1
-            )
-            tracks = results.get("tracks", {}).get("items", [])
-            if not tracks:
-                await interaction.followup.send(
-                    "Não encontrei essa música no Spotify.", ephemeral=True
+                await self.send_embed(
+                    interaction,
+                    _spotify_embed(
+                        "Não foi possível conectar",
+                        str(error),
+                        color=discord.Color.red(),
+                    ),
                 )
                 return
-            track = tracks[0]
-            await asyncio.to_thread(client.start_playback, uris=[track["uri"]])
-        except SpotifyException as error:
-            await self.report_spotify_error(interaction, error)
-            return
-
-        artist_names = ", ".join(artist["name"] for artist in track["artists"])
-        await interaction.followup.send(
-            f"Tocando **{track['name']}** — {artist_names}.", ephemeral=True
-        )
-
-    @app_commands.command(
-        name="spotify_playlist", description="Reproduz uma playlist no Spotify"
-    )
-    @app_commands.describe(playlist="Link ou ID da playlist Spotify")
-    async def spotify_playlist(
-        self, interaction: discord.Interaction, playlist: str
-    ) -> None:
-        client = await self.require_spotify(interaction)
-        if client is None:
-            return
-        playlist_id = _playlist_id(playlist)
-        if playlist_id is None:
-            await interaction.response.send_message(
-                "Informe o link ou o ID de uma playlist Spotify válida.",
-                ephemeral=True,
+            embed = _spotify_embed(
+                "Conecte sua conta Spotify",
+                "Para continuar, entre na sua conta Spotify ou crie uma conta e "
+                "autorize o HAKARI. Depois da autorização, volte aqui e use `/spotify`.\n\n"
+                f"[Entrar e autorizar o Spotify]({authorization_url})",
+                color=discord.Color.green(),
             )
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            details = await asyncio.to_thread(
-                client.playlist, playlist_id, fields="name"
+            embed.add_field(
+                name="Sua privacidade",
+                value="A autorização permite ao bot consultar e controlar sua reprodução.",
+                inline=False,
             )
-            await asyncio.to_thread(
-                client.start_playback,
-                context_uri=f"spotify:playlist:{playlist_id}",
-            )
-        except SpotifyException as error:
-            await self.report_spotify_error(interaction, error)
+            await self.send_embed(interaction, embed)
             return
-        await interaction.followup.send(
-            f"Reproduzindo a playlist **{details.get('name', 'Spotify')}**.",
-            ephemeral=True,
-        )
 
-    @app_commands.command(name="spotify_pause", description="Pausa a música no Spotify")
-    async def spotify_pause(self, interaction: discord.Interaction) -> None:
-        client = await self.require_spotify(interaction)
-        if client is None:
-            return
         await interaction.response.defer(ephemeral=True)
         try:
-            await asyncio.to_thread(client.pause_playback)
+            panel = await self.control_panel(interaction.user.id, client)
         except SpotifyException as error:
             await self.report_spotify_error(interaction, error)
             return
-        await interaction.followup.send("Música pausada.", ephemeral=True)
-
-    @app_commands.command(name="spotify_resume", description="Retoma a música no Spotify")
-    async def spotify_resume(self, interaction: discord.Interaction) -> None:
-        client = await self.require_spotify(interaction)
-        if client is None:
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await asyncio.to_thread(client.start_playback)
-        except SpotifyException as error:
-            await self.report_spotify_error(interaction, error)
-            return
-        await interaction.followup.send("Reprodução retomada.", ephemeral=True)
-
-    @app_commands.command(name="spotify_pular", description="Pula para a próxima música")
-    async def spotify_skip(self, interaction: discord.Interaction) -> None:
-        client = await self.require_spotify(interaction)
-        if client is None:
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await asyncio.to_thread(client.next_track)
-        except SpotifyException as error:
-            await self.report_spotify_error(interaction, error)
-            return
-        await interaction.followup.send("Música pulada.", ephemeral=True)
+        await interaction.followup.send(view=panel, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:
