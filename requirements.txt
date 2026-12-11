@@ -2,6 +2,7 @@ discord.py[voice]==2.7.1
 https://github.com/yt-dlp/yt-dlp/archive/master.tar.gz
 imageio-ffmpeg
 python-dotenv
+spotipy>=2.25,<3
 flask
 asyncpg
 aiohttp

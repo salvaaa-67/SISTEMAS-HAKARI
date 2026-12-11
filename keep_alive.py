@@ -10,6 +10,7 @@ app = Flask(__name__)
 
 start_time = time.time()
 bot_instance = None
+spotify_callback_handler = None
 
 
 def format_uptime(seconds):
@@ -57,6 +58,13 @@ def discord_verification():
         "dh=7e73004dbea1119bb0426fe2e063260b2b93c1f4",
         mimetype="text/plain"
     )
+
+
+@app.route("/spotify/callback")
+def spotify_callback():
+    if spotify_callback_handler is None:
+        return "A integração Spotify ainda não está disponível.", 503
+    return spotify_callback_handler()
 
 
 @app.route("/")
