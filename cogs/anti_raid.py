@@ -134,6 +134,14 @@ def _decode_snapshot(value: str | dict[str, Any]) -> dict[str, Any]:
     return json.loads(value) if isinstance(value, str) else value
 
 
+def _guild_metadata(
+    guild: discord.Guild,
+) -> tuple[str, str | None, str | None, str | None]:
+    icon_url = str(guild.icon.url) if guild.icon is not None else None
+    banner_url = str(guild.banner.url) if guild.banner is not None else None
+    return guild.name, guild.description, icon_url, banner_url
+
+
 class AntiRaid(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -154,8 +162,21 @@ class AntiRaid(commands.Cog):
                 guild_id BIGINT PRIMARY KEY,
                 enabled BOOLEAN NOT NULL DEFAULT TRUE,
                 activated_by BIGINT NOT NULL,
-                activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                server_name TEXT,
+                server_description TEXT,
+                server_icon_url TEXT,
+                server_banner_url TEXT
             )
+            """
+        )
+        await self.pool.execute(
+            """
+            ALTER TABLE hakari_anti_raid_guilds
+                ADD COLUMN IF NOT EXISTS server_name TEXT,
+                ADD COLUMN IF NOT EXISTS server_description TEXT,
+                ADD COLUMN IF NOT EXISTS server_icon_url TEXT,
+                ADD COLUMN IF NOT EXISTS server_banner_url TEXT
             """
         )
         await self.pool.execute(
@@ -244,6 +265,7 @@ class AntiRaid(commands.Cog):
                 for channel in channels
             ]
             activated_at = discord.utils.utcnow()
+            server_metadata = _guild_metadata(guild)
             async with self.pool.acquire() as connection:
                 async with connection.transaction():
                     await connection.execute(
@@ -260,22 +282,37 @@ class AntiRaid(commands.Cog):
                     await connection.execute(
                         """
                         INSERT INTO hakari_anti_raid_guilds
-                            (guild_id, enabled, activated_by, activated_at)
-                        VALUES ($1, TRUE, $2, $3)
+                            (
+                                guild_id,
+                                enabled,
+                                activated_by,
+                                activated_at,
+                                server_name,
+                                server_description,
+                                server_icon_url,
+                                server_banner_url
+                            )
+                        VALUES ($1, TRUE, $2, $3, $4, $5, $6, $7)
                         ON CONFLICT (guild_id) DO UPDATE SET
                             enabled = TRUE,
                             activated_by = EXCLUDED.activated_by,
-                            activated_at = EXCLUDED.activated_at
+                            activated_at = EXCLUDED.activated_at,
+                            server_name = EXCLUDED.server_name,
+                            server_description = EXCLUDED.server_description,
+                            server_icon_url = EXCLUDED.server_icon_url,
+                            server_banner_url = EXCLUDED.server_banner_url
                         """,
                         guild.id,
                         interaction.user.id,
                         activated_at,
+                        *server_metadata,
                     )
             self.enabled_guilds.add(guild.id)
             self.enabled_since[guild.id] = activated_at
             await interaction.followup.send(
                 f"Anti-raid ativado. Fiz backup de **{len(snapshots)} canais e categorias** "
-                "com permissões e configurações; mensagens não são incluídas. "
+                "com permissões e configurações, além do nome, descrição e URLs "
+                "do ícone/banner do servidor quando disponíveis; mensagens não são incluídas. "
                 "A proteção restaura canais apagados, reage a 5+ criações em 10 segundos "
                 "por um bot e bloqueia menções everyone de bots adicionados recentemente. "
                 "A exclusão de um canal protegido pode remover cargos e expulsar o autor "
@@ -293,6 +330,23 @@ class AntiRaid(commands.Cog):
         await interaction.response.send_message(
             "Anti-raid desativado. O backup foi mantido no banco de dados.",
             ephemeral=True,
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_available(self, guild: discord.Guild) -> None:
+        if guild.id not in self.enabled_guilds or self.pool is None:
+            return
+        await self.pool.execute(
+            """
+            UPDATE hakari_anti_raid_guilds
+            SET server_name = $2,
+                server_description = $3,
+                server_icon_url = $4,
+                server_banner_url = $5
+            WHERE guild_id = $1 AND server_name IS NULL
+            """,
+            guild.id,
+            *_guild_metadata(guild),
         )
 
     async def resolve_overwrites(
