@@ -238,8 +238,7 @@ class AntiRaid(commands.Cog):
             "view_audit_log": "Ver registro de auditoria",
             "manage_channels": "Gerenciar canais",
             "manage_guild": "Gerenciar servidor",
-            "manage_roles": "Gerenciar cargos",
-            "kick_members": "Expulsar membros",
+            "ban_members": "Banir membros",
             "manage_messages": "Gerenciar mensagens",
         }
         return [
@@ -371,8 +370,9 @@ class AntiRaid(commands.Cog):
                 "mensagens não são incluídas. "
                 "A proteção restaura canais apagados, reage a 5+ criações em 10 segundos "
                 "por um bot e bloqueia menções everyone de bots adicionados recentemente. "
-                "A exclusão de um canal protegido pode remover cargos e expulsar o autor "
-                "e, se for um bot, quem o adicionou.",
+                "Ao detectar uma raid, tenta banir permanentemente o responsável e o bot, "
+                "pausar convites por 24 horas e avisar no canal de segurança configurado "
+                "pelo `/menu`.",
                 ephemeral=True,
             )
             return
@@ -385,6 +385,149 @@ class AntiRaid(commands.Cog):
         self.enabled_since.pop(guild.id, None)
         await interaction.response.send_message(
             "Anti-raid desativado. O backup foi mantido no banco de dados.",
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="antiraid_atualizar",
+        description="Atualiza o backup de canais e dados do servidor sem duplicá-los",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def anti_raid_update(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None or self.pool is None:
+            await interaction.response.send_message(
+                "Este comando só pode ser usado em um servidor com o banco de dados disponível.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            configured = await self.pool.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM hakari_anti_raid_guilds "
+                "WHERE guild_id = $1)",
+                guild.id,
+            )
+        except (asyncpg.PostgresError, asyncio.TimeoutError) as error:
+            print(
+                f"[ANTI-RAID] Não foi possível consultar o backup do servidor "
+                f"{guild.id}: {error}",
+                flush=True,
+            )
+            await interaction.followup.send(
+                "Não foi possível consultar o backup no banco de dados.",
+                ephemeral=True,
+            )
+            return
+        if not configured:
+            await interaction.followup.send(
+                "Ative o anti-raid com `/anti-raid` antes de atualizar o backup.",
+                ephemeral=True,
+            )
+            return
+
+        async with self.guild_locks[guild.id]:
+            channels = sorted(
+                guild.channels,
+                key=lambda channel: (
+                    not isinstance(channel, discord.CategoryChannel),
+                    channel.position,
+                ),
+            )
+            snapshots = [
+                (guild.id, channel.id, json.dumps(_channel_snapshot(channel)))
+                for channel in channels
+            ]
+            try:
+                server_image_data = await _guild_image_data(guild)
+            except (
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+                discord.HTTPException,
+            ) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível baixar as imagens do servidor "
+                    f"{guild.id} para atualizar o backup: {error}",
+                    flush=True,
+                )
+                await interaction.followup.send(
+                    "Não consegui salvar as imagens atuais do servidor; o backup "
+                    "não foi alterado.",
+                    ephemeral=True,
+                )
+                return
+
+            try:
+                async with self.pool.acquire() as connection:
+                    async with connection.transaction():
+                        existing_rows = await connection.fetch(
+                            "SELECT channel_id FROM hakari_anti_raid_channel_backups "
+                            "WHERE guild_id = $1",
+                            guild.id,
+                        )
+                        existing_ids = {
+                            int(row["channel_id"]) for row in existing_rows
+                        }
+                        if snapshots:
+                            await connection.executemany(
+                                """
+                                INSERT INTO hakari_anti_raid_channel_backups
+                                    (guild_id, channel_id, snapshot)
+                                VALUES ($1, $2, $3::jsonb)
+                                ON CONFLICT (guild_id, channel_id) DO UPDATE
+                                SET snapshot = EXCLUDED.snapshot
+                                WHERE hakari_anti_raid_channel_backups.snapshot
+                                    IS DISTINCT FROM EXCLUDED.snapshot
+                                """,
+                                snapshots,
+                            )
+                        await connection.execute(
+                            """
+                            UPDATE hakari_anti_raid_guilds
+                            SET server_name = $2,
+                                server_description = $3,
+                                server_icon_url = $4,
+                                server_banner_url = $5,
+                                server_icon_data = $6,
+                                server_banner_data = $7
+                            WHERE guild_id = $1
+                              AND ROW(
+                                  server_name,
+                                  server_description,
+                                  server_icon_url,
+                                  server_banner_url,
+                                  server_icon_data,
+                                  server_banner_data
+                              ) IS DISTINCT FROM ROW($2, $3, $4, $5, $6, $7)
+                            """,
+                            guild.id,
+                            *_guild_metadata(guild),
+                            *server_image_data,
+                        )
+            except (asyncpg.PostgresError, asyncio.TimeoutError) as error:
+                print(
+                    f"[ANTI-RAID] Falha ao atualizar o backup do servidor "
+                    f"{guild.id}: {error}",
+                    flush=True,
+                )
+                await interaction.followup.send(
+                    "O banco de dados não conseguiu atualizar o backup. "
+                    "Nenhum registro duplicado foi criado.",
+                    ephemeral=True,
+                )
+                return
+
+        new_channels = sum(
+            1 for _, channel_id, _ in snapshots if channel_id not in existing_ids
+        )
+        await interaction.followup.send(
+            f"Backup atualizado: **{len(snapshots)} canais/categorias sincronizados**, "
+            f"**{new_channels} novos**. Os existentes foram atualizados no mesmo "
+            "registro, sem duplicação; nome, descrição e imagens do servidor também "
+            "foram sincronizados.",
             ephemeral=True,
         )
 
@@ -464,7 +607,11 @@ class AntiRaid(commands.Cog):
     async def on_guild_update(
         self, before: discord.Guild, after: discord.Guild
     ) -> None:
-        if after.id not in self.enabled_guilds or self.pool is None:
+        if (
+            after.id not in self.enabled_guilds
+            or self.pool is None
+            or _guild_metadata(before) == _guild_metadata(after)
+        ):
             return
         async with self.guild_locks[after.id]:
             snapshot = await self.pool.fetchrow(
@@ -814,81 +961,38 @@ class AntiRaid(commands.Cog):
             )
         return None
 
-    async def member_for_user(
-        self, guild: discord.Guild, user: discord.User | discord.Member
-    ) -> discord.Member | None:
-        member = guild.get_member(user.id)
-        if member is not None:
-            return member
-        try:
-            return await guild.fetch_member(user.id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as error:
-            print(
-                f"[ANTI-RAID] Não foi possível carregar o membro {user.id} "
-                f"no servidor {guild.id}: {error}",
-                flush=True,
-            )
-            return None
-
-    async def strip_roles_and_kick(
+    async def ban_user(
         self, guild: discord.Guild, user: discord.User | discord.Member, reason: str
-    ) -> None:
+    ) -> bool:
         bot_user = self.bot.user
         if user.id == guild.owner_id or (
             bot_user is not None and user.id == bot_user.id
         ):
             print(
-                f"[ANTI-RAID] Ação de expulsão ignorada para conta protegida "
+                f"[ANTI-RAID] Banimento impossível para conta protegida "
                 f"{user.id} no servidor {guild.id}.",
                 flush=True,
             )
-            return
-        member = await self.member_for_user(guild, user)
-        if member is None:
-            return
-        for channel in guild.channels:
-            if member not in channel.overwrites:
-                continue
-            try:
-                await channel.set_permissions(
-                    member,
-                    overwrite=None,
-                    reason=f"Anti-raid: removendo permissões de {reason}",
-                )
-            except (discord.Forbidden, discord.HTTPException) as error:
-                print(
-                    f"[ANTI-RAID] Não foi possível remover a permissão individual "
-                    f"de {member.id} no canal {channel.id}: {error}",
-                    flush=True,
-                )
-        assigned_roles = [
-            role for role in member.roles if role != guild.default_role
-        ]
-        if assigned_roles:
-            try:
-                await member.remove_roles(
-                    *assigned_roles,
-                    reason=f"Anti-raid: {reason}",
-                    atomic=False,
-                )
-            except (discord.Forbidden, discord.HTTPException) as error:
-                print(
-                    f"[ANTI-RAID] Não foi possível remover cargos de {member.id} "
-                    f"no servidor {guild.id}: {error}",
-                    flush=True,
-                )
+            return False
         try:
-            await member.kick(reason=f"Anti-raid: {reason}"[:500])
+            await guild.ban(
+                user,
+                delete_message_seconds=0,
+                reason=f"Anti-raid: {reason}"[:500],
+            )
+            return True
         except (discord.Forbidden, discord.HTTPException) as error:
             print(
-                f"[ANTI-RAID] Não foi possível expulsar {member.id} "
+                f"[ANTI-RAID] Não foi possível banir {user.id} "
                 f"do servidor {guild.id}: {error}",
                 flush=True,
             )
+            return False
 
     async def clean_created_channels(
         self, guild: discord.Guild, actor_id: int
-    ) -> None:
+    ) -> bool:
+        success = True
         key = (guild.id, actor_id)
         tracked = self.channel_creations.get(key, deque())
         now = time.monotonic()
@@ -911,19 +1015,28 @@ class AntiRaid(commands.Cog):
                     if target_id is not None:
                         channel_ids.add(target_id)
         except (discord.Forbidden, discord.HTTPException) as error:
+            success = False
             print(
                 f"[ANTI-RAID] Não foi possível consultar os canais recentes "
                 f"criados por {actor_id} no servidor {guild.id}: {error}",
                 flush=True,
             )
         if self.pool is None:
-            return
-        backed_rows = await self.pool.fetch(
-            "SELECT channel_id FROM hakari_anti_raid_channel_backups "
-            "WHERE guild_id = $1 AND channel_id = ANY($2::BIGINT[])",
-            guild.id,
-            list(channel_ids),
-        )
+            return False
+        try:
+            backed_rows = await self.pool.fetch(
+                "SELECT channel_id FROM hakari_anti_raid_channel_backups "
+                "WHERE guild_id = $1 AND channel_id = ANY($2::BIGINT[])",
+                guild.id,
+                list(channel_ids),
+            )
+        except (asyncpg.PostgresError, asyncio.TimeoutError) as error:
+            print(
+                f"[ANTI-RAID] Não foi possível consultar os canais protegidos "
+                f"do servidor {guild.id}: {error}",
+                flush=True,
+            )
+            return False
         backed_channel_ids = {int(row["channel_id"]) for row in backed_rows}
         for channel_id in channel_ids:
             if channel_id in backed_channel_ids:
@@ -934,12 +1047,160 @@ class AntiRaid(commands.Cog):
             try:
                 await channel.delete(reason="Anti-raid: canal criado durante ataque")
             except (discord.Forbidden, discord.HTTPException) as error:
+                success = False
                 print(
                     f"[ANTI-RAID] Não foi possível remover canal de raid "
                     f"{channel_id} no servidor {guild.id}: {error}",
                     flush=True,
                 )
         tracked.clear()
+        return success
+
+    async def send_raid_alert(
+        self,
+        guild: discord.Guild,
+        actor: discord.User | discord.Member,
+        reason: str,
+        inviter: discord.User | discord.Member | None,
+    ) -> discord.Message | None:
+        menu = self.bot.get_cog("Menu")
+        channel_id = (
+            menu.get_value(guild.id, "security_alert_channel")
+            if menu is not None and hasattr(menu, "get_value")
+            else None
+        )
+        try:
+            channel = (
+                guild.get_channel(int(channel_id))
+                if channel_id is not None
+                else None
+            )
+        except (TypeError, ValueError) as error:
+            print(
+                f"[ANTI-RAID] O canal de alertas está inválido no servidor "
+                f"{guild.id}: {error}",
+                flush=True,
+            )
+            return None
+        if channel is None or not hasattr(channel, "send"):
+            print(
+                f"[ANTI-RAID] Canal de alerta security_alert_channel não configurado "
+                f"ou indisponível no servidor {guild.id}.",
+                flush=True,
+            )
+            return None
+
+        embed = discord.Embed(
+            title="RAID DETECTADA - INICIANDO PROTOCOLO ANTI RAID",
+            description=(
+                "A atividade suspeita foi identificada. Estou cuidando dela, relaxe e agache."
+            ),
+            color=discord.Color.red(),
+            timestamp=discord.utils.utcnow(),
+        )
+        embed.add_field(name="Servidor", value=f"{guild.name} (`{guild.id}`)", inline=False)
+        embed.add_field(name="Motivo", value=reason[:1024], inline=False)
+        if actor.bot:
+            embed.add_field(
+                name="Autor que adicionou o bot",
+                value=f"`{inviter.id}`" if inviter is not None else "Identificando...",
+            )
+            embed.add_field(name="Bot identificado", value=f"`{actor.id}`")
+        else:
+            embed.add_field(name="Autor identificado", value=f"`{actor.id}`")
+        try:
+            return await channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except (discord.Forbidden, discord.HTTPException) as error:
+            print(
+                f"[ANTI-RAID] Não foi possível publicar o alerta no canal "
+                f"{channel.id} do servidor {guild.id}: {error}",
+                flush=True,
+            )
+            return None
+
+    async def finish_raid_alert(
+        self,
+        message: discord.Message | None,
+        guild: discord.Guild,
+        actor: discord.User | discord.Member,
+        inviter: discord.User | discord.Member | None,
+        actor_banned: bool,
+        inviter_banned: bool,
+        invites_paused: bool,
+        cleanup_succeeded: bool,
+    ) -> bool:
+        if message is None:
+            return False
+        completed = (
+            actor_banned
+            and (not actor.bot or (inviter is not None and inviter_banned))
+            and invites_paused
+            and cleanup_succeeded
+        )
+        embed = discord.Embed(
+            title=(
+                "RAID NEUTRALIZADA.\n"
+                "-# Protocolo Anti-Raid fornecido e **TESTADO COM RAID REAL** por Asta."
+                if completed
+                else "NEUTRALIZAÇÃO INCOMPLETA"
+            ),
+            description=(
+                "Raid neutralizada por Hakari. Da próxima vez, vê se cuida direito do servidor, hein!\n"
+                "-# Protocolo Anti-Raid fornecido e **TESTADO COM RAID REAL** por Asta."
+                if completed
+                else "Uma ou mais ações não puderam ser concluídas; consulte o Asta.\n"
+                "-# Protocolo Anti-Raid fornecido e **TESTADO COM RAID REAL** por Asta."
+            ),
+            color=discord.Color.green() if completed else discord.Color.orange(),
+            timestamp=discord.utils.utcnow(),
+        )
+        embed.add_field(name="Servidor", value=f"{guild.name} (`{guild.id}`)", inline=False)
+        responsible = inviter if actor.bot else actor
+        responsible_banned = inviter_banned if actor.bot else actor_banned
+        embed.add_field(
+            name="ID do autor banido",
+            value=(
+                f"`{responsible.id}` — "
+                f"{'banido' if responsible_banned else 'banimento falhou'}"
+                if responsible is not None
+                else "Não identificado"
+            ),
+        )
+        embed.add_field(
+            name="ID do bot banido",
+            value=(
+                (
+                    f"`{actor.id}` — "
+                    f"{'banido' if actor_banned else 'banimento falhou'}"
+                )
+                if actor.bot
+                else "Não se aplica"
+            ),
+        )
+        embed.add_field(
+            name="Pausa de convites (24 h)",
+            value="Concluída" if invites_paused else "Falhou",
+        )
+        embed.add_field(
+            name="Limpeza de canais da raid",
+            value="Concluída" if cleanup_succeeded else "Incompleta",
+        )
+        try:
+            await message.edit(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return completed
+        except (discord.Forbidden, discord.HTTPException) as error:
+            print(
+                f"[ANTI-RAID] Não foi possível atualizar o aviso da raid "
+                f"{message.id} no servidor {guild.id}: {error}",
+                flush=True,
+            )
+            return False
 
     async def handle_raid(
         self,
@@ -954,27 +1215,62 @@ class AntiRaid(commands.Cog):
             if now - self.last_response.get(key, 0) < 30:
                 return
             self.last_response[key] = now
-            await self.clean_created_channels(guild, actor.id)
-            await self.strip_roles_and_kick(guild, actor, reason)
+            if actor.bot and inviter is None:
+                inviter = await self.bot_inviter(guild, actor.id)
+            alert = await self.send_raid_alert(guild, actor, reason, inviter)
+
+            invites_paused = False
+            try:
+                await guild.edit(
+                    invites_disabled_until=discord.utils.utcnow()
+                    + timedelta(hours=24),
+                    reason="Anti-raid: pausando convites por 24 horas",
+                )
+                invites_paused = True
+            except (discord.Forbidden, discord.HTTPException) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível pausar convites do servidor "
+                    f"{guild.id}: {error}",
+                    flush=True,
+                )
+
+            cleanup_succeeded = await self.clean_created_channels(
+                guild, actor.id
+            )
+            actor_banned = await self.ban_user(guild, actor, reason)
+            inviter_banned = False
             if actor.bot:
-                if inviter is None:
-                    inviter = await self.bot_inviter(guild, actor.id)
                 if inviter is not None and inviter.id != actor.id:
-                    await self.strip_roles_and_kick(
+                    inviter_banned = await self.ban_user(
                         guild,
                         inviter,
                         f"adicionou o bot de raid {actor} ao servidor",
                     )
-                elif inviter is None:
+                else:
                     print(
-                        f"[ANTI-RAID] O bot {actor.id} foi removido, mas o Audit Log "
-                        f"não identificou quem o adicionou no servidor {guild.id}.",
+                        f"[ANTI-RAID] Não foi possível identificar quem adicionou "
+                        f"o bot {actor.id} no servidor {guild.id}.",
                         flush=True,
                     )
-            await self.clean_created_channels(guild, actor.id)
+            cleanup_succeeded = (
+                await self.clean_created_channels(guild, actor.id)
+            ) and cleanup_succeeded
+            completed = await self.finish_raid_alert(
+                alert,
+                guild,
+                actor,
+                inviter,
+                actor_banned,
+                inviter_banned,
+                invites_paused,
+                cleanup_succeeded,
+            )
             print(
-                f"[ANTI-RAID] Incidente contido no servidor {guild.id}: "
-                f"ator={actor.id}, motivo={reason}",
+                f"[ANTI-RAID] Incidente {'neutralizado' if completed else 'incompleto'} "
+                f"no servidor {guild.id}: "
+                f"ator={actor.id}, ator_banido={actor_banned}, "
+                f"autor_banido={inviter_banned if actor.bot else actor_banned}, "
+                f"convites_pausados={invites_paused}, motivo={reason}",
                 flush=True,
             )
 
