@@ -28,7 +28,7 @@ COMMAND_PREFIX = ","
 BASE_DIR = Path(__file__).resolve().parent
 COGS_DIR = BASE_DIR / "cogs"
 
-OWNER_HAKARI = "1771" 
+OWNER_HAKARI = "Asta" 
 
 
 # ============================================================
