@@ -1142,8 +1142,7 @@ class AntiRaid(commands.Cog):
         )
         embed = discord.Embed(
             title=(
-                "RAID NEUTRALIZADA.\n"
-                "-# Protocolo Anti-Raid fornecido e **TESTADO COM RAID REAL** por Asta."
+                "RAID NEUTRALIZADA."
                 if completed
                 else "NEUTRALIZAÇÃO INCOMPLETA"
             ),
