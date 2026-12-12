@@ -328,6 +328,7 @@ SETTINGS = {
         ),
         "items": {
             "security_alert_channel": ("Canal de alertas de segurança", "channel"),
+            "anti_raid_alert_channel": ("Canal de alertas do anti-raid", "channel"),
             "security_anti_bot": ("Banir bots não confiáveis", "toggle"),
             "security_trusted_bot_ids": ("Bots confiáveis (com confirmação)", "trusted_bot_ids"),
             "security_anti_spam": ("Ativar anti-spam", "toggle"),

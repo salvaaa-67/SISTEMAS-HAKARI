@@ -1065,7 +1065,7 @@ class AntiRaid(commands.Cog):
     ) -> discord.Message | None:
         menu = self.bot.get_cog("Menu")
         channel_id = (
-            menu.get_value(guild.id, "security_alert_channel")
+            menu.get_value(guild.id, "anti_raid_alert_channel")
             if menu is not None and hasattr(menu, "get_value")
             else None
         )
@@ -1084,7 +1084,7 @@ class AntiRaid(commands.Cog):
             return None
         if channel is None or not hasattr(channel, "send"):
             print(
-                f"[ANTI-RAID] Canal de alerta security_alert_channel não configurado "
+                f"[ANTI-RAID] Canal de alerta anti_raid_alert_channel não configurado "
                 f"ou indisponível no servidor {guild.id}.",
                 flush=True,
             )
