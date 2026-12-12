@@ -6,7 +6,9 @@ import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
+import aiohttp
 import asyncpg
 import discord
 from discord import app_commands
@@ -142,6 +144,31 @@ def _guild_metadata(
     return guild.name, guild.description, icon_url, banner_url
 
 
+async def _guild_image_data(
+    guild: discord.Guild,
+) -> tuple[bytes | None, bytes | None]:
+    icon_data = await guild.icon.read() if guild.icon is not None else None
+    banner_data = await guild.banner.read() if guild.banner is not None else None
+    return icon_data, banner_data
+
+
+async def _read_backup_image(
+    data: bytes | None, url: str | None
+) -> bytes | None:
+    if data is not None:
+        return bytes(data)
+    if url is None:
+        return None
+    parsed_url = urlsplit(url)
+    if parsed_url.scheme != "https" or parsed_url.hostname != "cdn.discordapp.com":
+        raise ValueError("A URL da imagem de backup não é um CDN válido do Discord.")
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url) as response:
+            response.raise_for_status()
+            return await response.read()
+
+
 class AntiRaid(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -166,7 +193,9 @@ class AntiRaid(commands.Cog):
                 server_name TEXT,
                 server_description TEXT,
                 server_icon_url TEXT,
-                server_banner_url TEXT
+                server_banner_url TEXT,
+                server_icon_data BYTEA,
+                server_banner_data BYTEA
             )
             """
         )
@@ -176,7 +205,9 @@ class AntiRaid(commands.Cog):
                 ADD COLUMN IF NOT EXISTS server_name TEXT,
                 ADD COLUMN IF NOT EXISTS server_description TEXT,
                 ADD COLUMN IF NOT EXISTS server_icon_url TEXT,
-                ADD COLUMN IF NOT EXISTS server_banner_url TEXT
+                ADD COLUMN IF NOT EXISTS server_banner_url TEXT,
+                ADD COLUMN IF NOT EXISTS server_icon_data BYTEA,
+                ADD COLUMN IF NOT EXISTS server_banner_data BYTEA
             """
         )
         await self.pool.execute(
@@ -206,6 +237,7 @@ class AntiRaid(commands.Cog):
         required = {
             "view_audit_log": "Ver registro de auditoria",
             "manage_channels": "Gerenciar canais",
+            "manage_guild": "Gerenciar servidor",
             "manage_roles": "Gerenciar cargos",
             "kick_members": "Expulsar membros",
             "manage_messages": "Gerenciar mensagens",
@@ -266,6 +298,24 @@ class AntiRaid(commands.Cog):
             ]
             activated_at = discord.utils.utcnow()
             server_metadata = _guild_metadata(guild)
+            try:
+                server_image_data = await _guild_image_data(guild)
+            except (
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+                discord.HTTPException,
+            ) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível baixar os ícones do servidor "
+                    f"{guild.id} para o backup: {error}",
+                    flush=True,
+                )
+                await interaction.followup.send(
+                    "Não consegui salvar a imagem atual do servidor; o anti-raid "
+                    "não foi ativado para evitar criar um backup incompleto.",
+                    ephemeral=True,
+                )
+                return
             async with self.pool.acquire() as connection:
                 async with connection.transaction():
                     await connection.execute(
@@ -290,9 +340,11 @@ class AntiRaid(commands.Cog):
                                 server_name,
                                 server_description,
                                 server_icon_url,
-                                server_banner_url
+                                server_banner_url,
+                                server_icon_data,
+                                server_banner_data
                             )
-                        VALUES ($1, TRUE, $2, $3, $4, $5, $6, $7)
+                        VALUES ($1, TRUE, $2, $3, $4, $5, $6, $7, $8, $9)
                         ON CONFLICT (guild_id) DO UPDATE SET
                             enabled = TRUE,
                             activated_by = EXCLUDED.activated_by,
@@ -300,19 +352,23 @@ class AntiRaid(commands.Cog):
                             server_name = EXCLUDED.server_name,
                             server_description = EXCLUDED.server_description,
                             server_icon_url = EXCLUDED.server_icon_url,
-                            server_banner_url = EXCLUDED.server_banner_url
+                            server_banner_url = EXCLUDED.server_banner_url,
+                            server_icon_data = EXCLUDED.server_icon_data,
+                            server_banner_data = EXCLUDED.server_banner_data
                         """,
                         guild.id,
                         interaction.user.id,
                         activated_at,
                         *server_metadata,
+                        *server_image_data,
                     )
             self.enabled_guilds.add(guild.id)
             self.enabled_since[guild.id] = activated_at
             await interaction.followup.send(
                 f"Anti-raid ativado. Fiz backup de **{len(snapshots)} canais e categorias** "
                 "com permissões e configurações, além do nome, descrição e URLs "
-                "do ícone/banner do servidor quando disponíveis; mensagens não são incluídas. "
+                "e arquivos originais do ícone/banner quando disponíveis; "
+                "mensagens não são incluídas. "
                 "A proteção restaura canais apagados, reage a 5+ criações em 10 segundos "
                 "por um bot e bloqueia menções everyone de bots adicionados recentemente. "
                 "A exclusão de um canal protegido pode remover cargos e expulsar o autor "
@@ -348,6 +404,94 @@ class AntiRaid(commands.Cog):
             guild.id,
             *_guild_metadata(guild),
         )
+
+    async def restore_guild_metadata(
+        self, guild: discord.Guild, snapshot: asyncpg.Record
+    ) -> None:
+        backup_name = snapshot["server_name"]
+        if backup_name is None:
+            return
+
+        text_edit: dict[str, Any] = {}
+        if guild.name != backup_name:
+            text_edit["name"] = backup_name
+        if guild.description != snapshot["server_description"]:
+            text_edit["description"] = snapshot["server_description"]
+        if text_edit:
+            await guild.edit(
+                **text_edit,
+                reason="Anti-raid: restaurando metadados do backup",
+            )
+
+        image_edit: dict[str, bytes | None] = {}
+        current_icon_url = str(guild.icon.url) if guild.icon is not None else None
+        backup_icon_url = snapshot["server_icon_url"]
+        if current_icon_url != backup_icon_url:
+            try:
+                image_edit["icon"] = await _read_backup_image(
+                    snapshot["server_icon_data"], backup_icon_url
+                )
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível recuperar o ícone original "
+                    f"do servidor {guild.id}: {error}",
+                    flush=True,
+                )
+
+        current_banner_url = (
+            str(guild.banner.url) if guild.banner is not None else None
+        )
+        backup_banner_url = snapshot["server_banner_url"]
+        if current_banner_url != backup_banner_url:
+            try:
+                image_edit["banner"] = await _read_backup_image(
+                    snapshot["server_banner_data"], backup_banner_url
+                )
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível recuperar o banner original "
+                    f"do servidor {guild.id}: {error}",
+                    flush=True,
+                )
+
+        if image_edit:
+            await guild.edit(
+                **image_edit,
+                reason="Anti-raid: restaurando metadados do backup",
+            )
+
+    @commands.Cog.listener()
+    async def on_guild_update(
+        self, before: discord.Guild, after: discord.Guild
+    ) -> None:
+        if after.id not in self.enabled_guilds or self.pool is None:
+            return
+        async with self.guild_locks[after.id]:
+            snapshot = await self.pool.fetchrow(
+                """
+                SELECT server_name, server_description, server_icon_url,
+                       server_banner_url, server_icon_data, server_banner_data
+                FROM hakari_anti_raid_guilds
+                WHERE guild_id = $1 AND enabled = TRUE
+                """,
+                after.id,
+            )
+            if snapshot is None:
+                return
+            try:
+                await self.restore_guild_metadata(after, snapshot)
+            except (
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+                discord.Forbidden,
+                discord.HTTPException,
+                ValueError,
+            ) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível restaurar os metadados "
+                    f"do servidor {after.id}: {error}",
+                    flush=True,
+                )
 
     async def resolve_overwrites(
         self, guild: discord.Guild, snapshot: dict[str, Any]
