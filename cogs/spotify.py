@@ -814,6 +814,14 @@ class Spotify(commands.Cog):
             user_id = interaction.user.id
             await self.discard_session(user_id)
             message = "Sua sessão Spotify expirou. Use `/spotify` para fazer login novamente."
+        elif (
+            error.http_status == 403
+            and "not registered for this application"
+            in (error.msg or "").casefold()
+        ):
+            message = (
+                "Você precisa de uma conta Premium para usar este recurso. O Spotify não permite reprodução remota em contas gratuítas."
+            )
         elif error.http_status == 403:
             message = (
                 "O Spotify recusou essa ação. A reprodução remota exige uma conta "
