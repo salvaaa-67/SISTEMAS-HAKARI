@@ -1654,11 +1654,23 @@ class AntiRaidTrustedUserSelect(discord.ui.UserSelect):
                 "A lista aceita até 25 pessoas. Remova alguém antes de adicionar outra.",
                 ephemeral=True,
             )
-        await view.menu.set_value(
-            interaction.guild_id, "anti_raid_trusted_users", trusted_ids
-        )
+        await interaction.response.defer()
+        try:
+            await view.menu.set_value(
+                interaction.guild_id, "anti_raid_trusted_users", trusted_ids
+            )
+        except OSError as error:
+            print(
+                f"Não foi possível salvar a lista de pessoas autorizadas "
+                f"do anti-raid: {error}",
+                flush=True,
+            )
+            return await interaction.followup.send(
+                "Não foi possível salvar a lista. Tente novamente.",
+                ephemeral=True,
+            )
         view.rebuild()
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             embeds=[], view=view.message_view(interaction.guild)
         )
 
@@ -1692,17 +1704,29 @@ class AntiRaidTrustedUserRemoveSelect(discord.ui.Select):
             interaction.guild_id, "anti_raid_trusted_users", []
         )
         trusted_ids = trusted_ids if isinstance(trusted_ids, list) else []
-        await view.menu.set_value(
-            interaction.guild_id,
-            "anti_raid_trusted_users",
-            [
-                int(user_id)
-                for user_id in trusted_ids
-                if int(user_id) not in removed_ids
-            ],
-        )
+        await interaction.response.defer()
+        try:
+            await view.menu.set_value(
+                interaction.guild_id,
+                "anti_raid_trusted_users",
+                [
+                    int(user_id)
+                    for user_id in trusted_ids
+                    if int(user_id) not in removed_ids
+                ],
+            )
+        except OSError as error:
+            print(
+                f"Não foi possível salvar a lista de pessoas autorizadas "
+                f"do anti-raid: {error}",
+                flush=True,
+            )
+            return await interaction.followup.send(
+                "Não foi possível salvar a lista. Tente novamente.",
+                ephemeral=True,
+            )
         view.rebuild()
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             embeds=[], view=view.message_view(interaction.guild)
         )
 
