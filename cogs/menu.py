@@ -323,12 +323,17 @@ SETTINGS = {
         "label": "Segurança",
         "description": (
             "Configure anti-bot, anti-spam, anti-flood, anti-everyone e alertas "
-            "para cargos com Administrator. O bot precisa das permissões usadas "
-            "pelas punições e de Ver registro de auditoria para identificar autores."
+            "para cargos com Administrator, além das pessoas autorizadas a alterar "
+            "o servidor sem intervenção do anti-raid. O bot precisa das permissões "
+            "usadas pelas punições e de Ver registro de auditoria para identificar autores."
         ),
         "items": {
             "security_alert_channel": ("Canal de alertas de segurança", "channel"),
             "anti_raid_alert_channel": ("Canal de alertas do anti-raid", "channel"),
+            "anti_raid_trusted_users": (
+                "Pessoas autorizadas no anti-raid",
+                "users",
+            ),
             "security_anti_bot": ("Banir bots não confiáveis", "toggle"),
             "security_trusted_bot_ids": ("Bots confiáveis (com confirmação)", "trusted_bot_ids"),
             "security_anti_spam": ("Ativar anti-spam", "toggle"),
@@ -1553,6 +1558,8 @@ class SettingSelect(discord.ui.Select):
                     if kind == "toggle"
                     else "Selecione uma ou mais opções para aplicar."
                     if kind == "roles"
+                    else "Adicione pessoas que podem alterar o servidor sem intervenção do anti-raid."
+                    if kind == "users"
                     else "Selecione o item que será usado por este módulo."
                     if kind in {"role", "channel", "category"}
                     else "Revise o status atual e abra o editor."
@@ -1566,6 +1573,7 @@ class SettingSelect(discord.ui.Select):
                         "ticket_config",
                         "ticket_name",
                         "trusted_bot_ids",
+                        "users",
                     }
                     else "Informe o texto usado por este módulo."
                     if kind == "text"
@@ -1617,6 +1625,82 @@ class RoleSettingSelect(discord.ui.RoleSelect):
         else:
             value = self.values[0].id if self.values else None
         await view.menu.set_value(interaction.guild_id, view.setting, value)
+        view.rebuild()
+        await interaction.response.edit_message(
+            embeds=[], view=view.message_view(interaction.guild)
+        )
+
+
+class AntiRaidTrustedUserSelect(discord.ui.UserSelect):
+    def __init__(self):
+        super().__init__(
+            placeholder="Adicionar pessoas autorizadas (máx. 25)",
+            min_values=1,
+            max_values=25,
+            row=4,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: MenuView = self.view
+        current = view.menu.get_value(
+            interaction.guild_id, "anti_raid_trusted_users", []
+        )
+        current = current if isinstance(current, list) else []
+        current_ids = list(dict.fromkeys(int(user_id) for user_id in current))
+        new_ids = [user.id for user in self.values]
+        trusted_ids = list(dict.fromkeys([*current_ids, *new_ids]))
+        if len(trusted_ids) > 25:
+            return await interaction.response.send_message(
+                "A lista aceita até 25 pessoas. Remova alguém antes de adicionar outra.",
+                ephemeral=True,
+            )
+        await view.menu.set_value(
+            interaction.guild_id, "anti_raid_trusted_users", trusted_ids
+        )
+        view.rebuild()
+        await interaction.response.edit_message(
+            embeds=[], view=view.message_view(interaction.guild)
+        )
+
+
+class AntiRaidTrustedUserRemoveSelect(discord.ui.Select):
+    def __init__(self, view: "MenuView", trusted_ids: list[int]):
+        guild = view.menu.bot.get_guild(view.guild_id)
+        options = [
+            discord.SelectOption(
+                label=(
+                    guild.get_member(user_id).display_name
+                    if guild and guild.get_member(user_id)
+                    else f"Usuário {user_id}"
+                )[:100],
+                value=str(user_id),
+            )
+            for user_id in trusted_ids[:25]
+        ]
+        super().__init__(
+            placeholder="Remover pessoa(s) autorizada(s)",
+            min_values=1,
+            max_values=min(25, len(options)),
+            options=options,
+            row=3,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: MenuView = self.view
+        removed_ids = {int(user_id) for user_id in self.values}
+        trusted_ids = view.menu.get_value(
+            interaction.guild_id, "anti_raid_trusted_users", []
+        )
+        trusted_ids = trusted_ids if isinstance(trusted_ids, list) else []
+        await view.menu.set_value(
+            interaction.guild_id,
+            "anti_raid_trusted_users",
+            [
+                int(user_id)
+                for user_id in trusted_ids
+                if int(user_id) not in removed_ids
+            ],
+        )
         view.rebuild()
         await interaction.response.edit_message(
             embeds=[], view=view.message_view(interaction.guild)
@@ -3193,6 +3277,12 @@ class MenuView(ComponentsV2View):
                 f"{len(trusted_ids)} ID(s) confirmado(s): "
                 + (listed_ids[:700] or "nenhum")
             )
+        elif kind == "users":
+            trusted_ids = value if isinstance(value, list) else []
+            display = (
+                ", ".join(f"<@{int(user_id)}>" for user_id in trusted_ids)
+                or "Nenhuma pessoa autorizada"
+            )
         elif kind == "ticket_name":
             display = str(value or DEFAULT_TICKET_CHANNEL_NAME)
         elif kind == "duration":
@@ -3287,6 +3377,20 @@ class MenuView(ComponentsV2View):
                 self.add_item(TicketChannelNameButton())
             elif kind == "trusted_bot_ids":
                 self.add_item(TrustedBotIdsButton())
+            elif kind == "users":
+                trusted_ids = self.menu.get_value(
+                    self.guild_id, "anti_raid_trusted_users", []
+                )
+                trusted_ids = (
+                    list(dict.fromkeys(int(user_id) for user_id in trusted_ids))
+                    if isinstance(trusted_ids, list)
+                    else []
+                )
+                if trusted_ids:
+                    self.add_item(
+                        AntiRaidTrustedUserRemoveSelect(self, trusted_ids)
+                    )
+                self.add_item(AntiRaidTrustedUserSelect())
             elif kind == "duration":
                 label = SETTINGS[self.category]["items"][self.setting][0]
                 self.add_item(DurationSettingButton(label))

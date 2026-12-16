@@ -127,7 +127,7 @@ class HakariBot(commands.Bot):
         """
 
         print("=" * 60, flush=True)
-        print("🔧 setup_hook iniciado.", flush=True)
+        print("🔧 setup_hook iniciado:", flush=True)
         print("=" * 60, flush=True)
 
         await self.load_all_cogs()
@@ -135,7 +135,7 @@ class HakariBot(commands.Bot):
 
     async def load_all_cogs(self) -> None:
         print(f"📁 Procurando Cogs em: {COGS_DIR}...", flush=True)
-        print(f"📁 Pasta existe: {COGS_DIR.is_dir()}", flush=True)
+        print(f"📁 Pasta existe! Pasta: {COGS_DIR.is_dir()}", flush=True)
 
         if not COGS_DIR.is_dir():
             print(
@@ -161,7 +161,7 @@ class HakariBot(commands.Bot):
             return
 
         print(
-            "📄 Cogs encontradas: "
+            "📄 Arquivos encontrados: "
             + ", ".join(file.name for file in cog_files),
             flush=True,
         )
@@ -178,13 +178,13 @@ class HakariBot(commands.Bot):
                 loaded_count += 1
 
                 print(
-                    f"✅ Cog carregada: {extension_name}!",
+                    f"✅ Arquivo carregado: {extension_name}!",
                     flush=True,
                 )
 
             except commands.ExtensionAlreadyLoaded:
                 print(
-                    f"⚠️ Cog já estava carregada: {extension_name}!",
+                    f"⚠️ Arquivo já estava carregado: {extension_name}!",
                     flush=True,
                 )
 
@@ -203,7 +203,7 @@ class HakariBot(commands.Bot):
                 original_error = error.original
 
                 print(
-                    f"❌ Erro dentro da Cog {extension_name}: "
+                    f"❌ Erro dentro do arquivo {extension_name}: "
                     f"{type(original_error).__name__}: {original_error}",
                     flush=True,
                 )
@@ -232,7 +232,7 @@ class HakariBot(commands.Bot):
             flush=True,
         )
         print(
-            f"📦 Cogs ativas: {list(self.cogs.keys())}",
+            f"📦 Arquivos ativos: {list(self.cogs.keys())}",
             flush=True,
         )
         print("-" * 60, flush=True)
@@ -313,8 +313,8 @@ class HakariBot(commands.Bot):
 
                 return (
                     "Hot-Reload concluído: "
-                    f"{len(reloaded)} cogs atualizadas, "
-                    f"{len(loaded)} carregadas e {len(unloaded)} descarregadas. "
+                    f"{len(reloaded)} arquivos atualizados, "
+                    f"{len(loaded)} carregados e {len(unloaded)} descarregados. "
                     f"{sync_summary}."
                 )
             finally:
@@ -338,11 +338,14 @@ class HakariBot(commands.Bot):
             and file.suffix == ".py"
             and not file.name.startswith("__")
             and file.stem != "components_v2"
+            and not file.name.startswith("database")
         )
         status_messages = [
-            f"Latência: {round(self.latency * 1000)}ms",
+            f"Ping: {round(self.latency * 1000)}ms",
             f"{sum(1 for _ in cog_files)} sistemas ativos agora",
             f"Feito em Python por {OWNER_HAKARI}",
+            "Mais de 70 comandos disponíveis agora",
+
         ]
         return discord.CustomActivity(name=random.choice(status_messages))
 
@@ -548,7 +551,7 @@ async def on_ready() -> None:
 
     print("=" * 60, flush=True)
     print(
-        f"✅ Logado como {bot.user} | ID: {bot.user.id}",
+        f"✅ Conectado como {bot.user} | ID: {bot.user.id}",
         flush=True,
     )
     print(
@@ -556,11 +559,11 @@ async def on_ready() -> None:
         flush=True,
     )
     print(
-        f"📦 Cogs carregadas: {len(bot.cogs)}",
+        f"📦 Arquivos carregados: {len(bot.cogs)}",
         flush=True,
     )
     print(
-        f"⚡ Latência: {round(bot.latency * 1000)} ms",
+        f"⚡ Ping: {round(bot.latency * 1000)} ms",
         flush=True,
     )
     print("=" * 60, flush=True)
@@ -694,9 +697,9 @@ async def main() -> None:
             "A variável TOKEN não foi configurada no Render."
         )
 
-    print("🚀 Inicializando Hakari...", flush=True)
+    print("🚀 Inicializando", flush=True)
     print(f"📁 Diretório principal: {BASE_DIR}", flush=True)
-    print(f"📁 Diretório das Cogs: {COGS_DIR}", flush=True)
+    print(f"📁 Diretório dos Arquivos: {COGS_DIR}", flush=True)
     print(f"🆔 Application ID: {APPLICATION_ID}", flush=True)
 
     print("🌐 Iniciando servidor Flask...", flush=True)
@@ -710,7 +713,7 @@ async def main() -> None:
 
     except discord.LoginFailure as error:
         print(
-            "❌ O Discord recusou o token do bot.",
+            f"❌ O Discord recusou o token do bot: {error}",
             flush=True,
         )
         raise error

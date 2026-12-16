@@ -247,6 +247,80 @@ class AntiRaid(commands.Cog):
             if not getattr(permissions, name)
         ]
 
+    def is_trusted_actor(self, guild_id: int, user_id: int) -> bool:
+        menu = self.bot.get_cog("Menu")
+        if menu is None:
+            return False
+        trusted_ids = menu.get_value(guild_id, "anti_raid_trusted_users", [])
+        if not isinstance(trusted_ids, list):
+            return False
+        return user_id in {
+            int(trusted_id) for trusted_id in trusted_ids
+        }
+
+    async def synchronize_channel_backups(
+        self, guild: discord.Guild, deleted_channel_id: int | None = None
+    ) -> None:
+        if self.pool is None:
+            raise RuntimeError("Pool do banco de dados indisponível.")
+        channels = sorted(
+            (
+                channel
+                for channel in guild.channels
+                if channel.id != deleted_channel_id
+            ),
+            key=lambda channel: (
+                not isinstance(channel, discord.CategoryChannel),
+                channel.position,
+            ),
+        )
+        snapshots = [
+            (guild.id, channel.id, json.dumps(_channel_snapshot(channel)))
+            for channel in channels
+        ]
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                if deleted_channel_id is not None:
+                    await connection.execute(
+                        "DELETE FROM hakari_anti_raid_channel_backups "
+                        "WHERE guild_id = $1 AND channel_id = $2",
+                        guild.id,
+                        deleted_channel_id,
+                    )
+                if snapshots:
+                    await connection.executemany(
+                        """
+                        INSERT INTO hakari_anti_raid_channel_backups
+                            (guild_id, channel_id, snapshot)
+                        VALUES ($1, $2, $3::jsonb)
+                        ON CONFLICT (guild_id, channel_id)
+                        DO UPDATE SET snapshot = EXCLUDED.snapshot
+                        WHERE hakari_anti_raid_channel_backups.snapshot
+                            IS DISTINCT FROM EXCLUDED.snapshot
+                        """,
+                        snapshots,
+                    )
+
+    async def synchronize_guild_backup(self, guild: discord.Guild) -> None:
+        if self.pool is None:
+            raise RuntimeError("Pool do banco de dados indisponível.")
+        image_data = await _guild_image_data(guild)
+        await self.pool.execute(
+            """
+            UPDATE hakari_anti_raid_guilds
+            SET server_name = $2,
+                server_description = $3,
+                server_icon_url = $4,
+                server_banner_url = $5,
+                server_icon_data = $6,
+                server_banner_data = $7
+            WHERE guild_id = $1
+            """,
+            guild.id,
+            *_guild_metadata(guild),
+            *image_data,
+        )
+
     @app_commands.command(
         name="anti-raid",
         description="Ativa ou desativa o backup e a proteção contra raids",
@@ -370,6 +444,8 @@ class AntiRaid(commands.Cog):
                 "mensagens não são incluídas. "
                 "A proteção restaura canais apagados, reage a 5+ criações em 10 segundos "
                 "por um bot e bloqueia menções everyone de bots adicionados recentemente. "
+                "Configure no `/menu` as pessoas autorizadas: alterações de canais "
+                "e dados do servidor feitas por elas só atualizam o backup. "
                 "Ao detectar uma raid, tenta banir permanentemente o responsável e o bot, "
                 "pausar convites por 24 horas e avisar no canal de segurança configurado "
                 "pelo `/menu`.",
@@ -612,6 +688,31 @@ class AntiRaid(commands.Cog):
             or self.pool is None
             or _guild_metadata(before) == _guild_metadata(after)
         ):
+            return
+        entry = await self.audit_entry_for_target(
+            after,
+            discord.AuditLogAction.guild_update,
+            after.id,
+        )
+        if (
+            entry is not None
+            and entry.user is not None
+            and self.is_trusted_actor(after.id, entry.user.id)
+        ):
+            async with self.guild_locks[after.id]:
+                try:
+                    await self.synchronize_guild_backup(after)
+                except (
+                    aiohttp.ClientError,
+                    asyncio.TimeoutError,
+                    asyncpg.PostgresError,
+                    discord.HTTPException,
+                ) as error:
+                    print(
+                        f"[ANTI-RAID] Não foi possível sincronizar os metadados "
+                        f"autorizados do servidor {after.id}: {error}",
+                        flush=True,
+                    )
             return
         async with self.guild_locks[after.id]:
             snapshot = await self.pool.fetchrow(
@@ -1280,6 +1381,29 @@ class AntiRaid(commands.Cog):
         guild = channel.guild
         if guild.id not in self.enabled_guilds or self.pool is None:
             return
+        entry = await self.audit_entry_for_target(
+            guild,
+            discord.AuditLogAction.channel_delete,
+            channel.id,
+        )
+        if (
+            entry is not None
+            and entry.user is not None
+            and self.is_trusted_actor(guild.id, entry.user.id)
+        ):
+            async with self.guild_locks[guild.id]:
+                try:
+                    await self.synchronize_channel_backups(
+                        guild, deleted_channel_id=channel.id
+                    )
+                except (asyncpg.PostgresError, asyncio.TimeoutError) as error:
+                    print(
+                        f"[ANTI-RAID] Não foi possível sincronizar os canais "
+                        f"após uma exclusão autorizada no servidor {guild.id}: {error}",
+                        flush=True,
+                    )
+            return
+
         async with self.guild_locks[guild.id]:
             row = await self.pool.fetchrow(
                 "SELECT snapshot FROM hakari_anti_raid_channel_backups "
@@ -1307,11 +1431,6 @@ class AntiRaid(commands.Cog):
                     flush=True,
                 )
 
-        entry = await self.audit_entry_for_target(
-            guild,
-            discord.AuditLogAction.channel_delete,
-            channel.id,
-        )
         if entry is None or entry.user is None:
             result = (
                 f"restaurado como {restored.id}"
@@ -1342,9 +1461,22 @@ class AntiRaid(commands.Cog):
             discord.AuditLogAction.channel_create,
             channel.id,
         )
-        if entry is None or entry.user is None or not entry.user.bot:
+        if entry is None or entry.user is None:
             return
         if self.bot.user is not None and entry.user.id == self.bot.user.id:
+            return
+        if self.is_trusted_actor(guild.id, entry.user.id):
+            async with self.guild_locks[guild.id]:
+                try:
+                    await self.synchronize_channel_backups(guild)
+                except (asyncpg.PostgresError, asyncio.TimeoutError) as error:
+                    print(
+                        f"[ANTI-RAID] Não foi possível sincronizar os canais "
+                        f"após uma criação autorizada no servidor {guild.id}: {error}",
+                        flush=True,
+                    )
+            return
+        if not entry.user.bot:
             return
 
         now = time.monotonic()
@@ -1360,6 +1492,36 @@ class AntiRaid(commands.Cog):
                 f"criou pelo menos {CHANNEL_CREATE_THRESHOLD} canais em "
                 f"{CHANNEL_CREATE_WINDOW} segundos",
             )
+
+    @commands.Cog.listener()
+    async def on_guild_channel_update(
+        self,
+        before: discord.abc.GuildChannel,
+        after: discord.abc.GuildChannel,
+    ) -> None:
+        guild = after.guild
+        if guild.id not in self.enabled_guilds or self.pool is None:
+            return
+        entry = await self.audit_entry_for_target(
+            guild,
+            discord.AuditLogAction.channel_update,
+            after.id,
+        )
+        if (
+            entry is None
+            or entry.user is None
+            or not self.is_trusted_actor(guild.id, entry.user.id)
+        ):
+            return
+        async with self.guild_locks[guild.id]:
+            try:
+                await self.synchronize_channel_backups(guild)
+            except (asyncpg.PostgresError, asyncio.TimeoutError) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível sincronizar uma alteração "
+                    f"autorizada de canal no servidor {guild.id}: {error}",
+                    flush=True,
+                )
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -1385,6 +1547,8 @@ class AntiRaid(commands.Cog):
             or bot_add_entry.created_at < activated_at
             or bot_add_entry.created_at < recent_cutoff
         ):
+            return
+        if self.is_trusted_actor(guild.id, bot_add_entry.user.id):
             return
         try:
             await message.delete()
