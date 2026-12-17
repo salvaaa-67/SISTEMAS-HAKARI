@@ -50,9 +50,9 @@ MENU_DEVELOPER_ACCESS_DENIED = (
     "do Hakari. **É IMPOSSÍVEL obter essa permissão**."
 )
 RENDER_DEPLOY_HOOK_URL = os.getenv("RENDER_DEPLOY_HOOK_URL", "").strip()
-DEFAULT_GITHUB_REPO_SLUG = "tomatt4/SISTEMAS-HAKARI"
+DEFAULT_GITHUB_REPO_SLUG = "salvaaa-67/SISTEMAS-HAKARI"
 RANKING_INTRO_DESCRIPTION_MAX_LENGTH = 1500
-MAX_AI_AUDIO_VOICES = 25
+MAX_AI_AUDIO_VOICES = 27
 DEVELOPER_PRESENCE_STATUSES = {
     "status_dnd": ("Não perturbe (DND)", discord.Status.dnd),
     "status_online": ("Online", discord.Status.online),
@@ -194,6 +194,20 @@ FISH_PUBLIC_VOICE_SPECS = (
         "id": "c5062a07fda44449a6241a037ecddd25",
         "queries": ("Saitama",),
         "match_terms": ("saitama",),
+    },
+    {
+        "key": "monika",
+        "label": "Monika (Doki Doki Literature Club!)",
+        "id": "cb4b486da8444e6f98446d44b87b1bf9",
+        "queries": ("Monika"),
+        "match_terms": ("monika",),
+    },
+    {
+        "key": "naruto",
+        "label": "Naruto (Naruto)",
+        "id": "9b73610d862a45de97812ca27e079378",
+        "queries": ("Naruto"),
+        "match_terms": ("naruto",),
     },
     {
         "key": "marin_kitagawa",
