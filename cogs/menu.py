@@ -198,7 +198,7 @@ FISH_PUBLIC_VOICE_SPECS = (
     {
         "key": "monika",
         "label": "Monika (Doki Doki Literature Club!)",
-        "id": "11a1c52d8b1f404c9d336720e9df9ccb",
+        "id": "a32eb311bdd8424b8a103825dc893f62",
         "queries": ("Monika"),
         "match_terms": ("monika",),
     },
