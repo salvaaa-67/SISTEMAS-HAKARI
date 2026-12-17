@@ -210,6 +210,13 @@ FISH_PUBLIC_VOICE_SPECS = (
         "match_terms": ("naruto",),
     },
     {
+        "key": "yuri 22",
+        "label": "Yuri 22 (Streamer)",
+        "id": "bf1f06fb05a04c29ad346f17be9ec890",
+        "queries": ("yuri", "yuri22", "goti"),
+        "match_terms": ("yuri22",),
+    },
+    {
         "key": "marin_kitagawa",
         "label": "Marin Kitagawa (My Dress Up Darling)",
         "id": "962d6c55da8742fe8f82b6a2556c90ad",
