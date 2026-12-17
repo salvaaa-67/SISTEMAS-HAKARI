@@ -149,7 +149,7 @@ FISH_PUBLIC_VOICE_SPECS = (
     {
         "key": "itachi_uchiha",
         "label": "Itachi Uchiha (Naruto)",
-        "id": "5a6cb585b094dedb241365e7e271973",
+        "id": "c5a6cb585b094dedb241365e7e271973",
         "queries": ("Itachi Uchiha", "Itachi"),
         "match_terms": ("itachi",),
     },
