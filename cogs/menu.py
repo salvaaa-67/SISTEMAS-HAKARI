@@ -52,7 +52,7 @@ MENU_DEVELOPER_ACCESS_DENIED = (
 RENDER_DEPLOY_HOOK_URL = os.getenv("RENDER_DEPLOY_HOOK_URL", "").strip()
 DEFAULT_GITHUB_REPO_SLUG = "salvaaa-67/SISTEMAS-HAKARI"
 RANKING_INTRO_DESCRIPTION_MAX_LENGTH = 1500
-MAX_AI_AUDIO_VOICES = 27
+MAX_AI_AUDIO_VOICES = 28
 DEVELOPER_PRESENCE_STATUSES = {
     "status_dnd": ("Não perturbe (DND)", discord.Status.dnd),
     "status_online": ("Online", discord.Status.online),
@@ -198,7 +198,7 @@ FISH_PUBLIC_VOICE_SPECS = (
     {
         "key": "monika",
         "label": "Monika (Doki Doki Literature Club!)",
-        "id": "cb4b486da8444e6f98446d44b87b1bf9",
+        "id": "11a1c52d8b1f404c9d336720e9df9ccb",
         "queries": ("Monika"),
         "match_terms": ("monika",),
     },
