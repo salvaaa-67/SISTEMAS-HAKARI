@@ -63,6 +63,14 @@ class ComponentsV2View(discord.ui.LayoutView):
                     ),
                     max(self._control_rows, default=-1) + 1,
                 )
+
+            while (
+                row_index in self._control_rows
+                and sum(child.width for child in self._control_rows[row_index].children)
+                + item.width
+                > 5
+            ):
+                row_index += 5
             row = self._control_rows.get(row_index)
             if row is None:
                 row = discord.ui.ActionRow()
