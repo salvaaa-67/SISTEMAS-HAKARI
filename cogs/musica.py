@@ -1,14 +1,10 @@
 import asyncio
 import array
 import math
-import os
 import shlex
 import shutil
-import tempfile
 import traceback
-from contextlib import contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Callable
 
 import discord
@@ -21,27 +17,25 @@ from .components_v2 import HotReloadAwareView, components_v2
 
 
 YTDL_OPTIONS = {
-    'format': 'bestaudio/best',
-    'format_sort': ['+abr', '+asr'],
-    'noplaylist': True,
-    'quiet': True,
-    'no_warnings': True,
-    'default_search': 'scsearch1',
-    'source_address': '0.0.0.0',
-    'http_headers': {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+    "format": "bestaudio/best",
+    "format_sort": ["+abr", "+asr"],
+    "noplaylist": True,
+    "quiet": True,
+    "no_warnings": True,
+    "default_search": "scsearch1",
+    "source_address": "0.0.0.0",
+    "http_headers": {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/122.0.0.0 Safari/537.36"
+        ),
     },
-    'extractor_args': {
-        'youtube': {
-            'player_client': ['web_creator', 'web'],
-            'player_skip': ['js', 'configs', 'webpage']
-        }
-    }
 }
 
 FFMPEG_OPTIONS = {
-    'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
-    'options': '-vn',
+    "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+    "options": "-vn",
 }
 FFMPEG_EXECUTABLE = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -95,76 +89,29 @@ class AudioLevelMonitor(discord.AudioSource):
         self.source.cleanup()
 
 
-@contextmanager
-def youtube_dl_instance():
+def soundcloud_dl_instance(noplaylist: bool = True) -> yt_dlp.YoutubeDL:
     options = YTDL_OPTIONS.copy()
-    cookie_file = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
-    temporary_cookie_file = None
-
-    try:
-        if cookie_file:
-            source_cookie_file = Path(cookie_file)
-            if not source_cookie_file.is_file():
-                raise FileNotFoundError(
-                    "O arquivo configurado em YOUTUBE_COOKIES_FILE não existe."
-                )
-
-            with tempfile.NamedTemporaryFile(
-                prefix="youtube-cookies-",
-                suffix=".txt",
-                delete=False,
-            ) as temporary_file:
-                temporary_cookie_file = Path(temporary_file.name)
-                temporary_file.write(source_cookie_file.read_bytes())
-
-            options["cookiefile"] = str(temporary_cookie_file)
-
-        with yt_dlp.YoutubeDL(options) as ytdl:
-            yield ytdl
-    finally:
-        if temporary_cookie_file:
-            temporary_cookie_file.unlink(missing_ok=True)
+    options["noplaylist"] = noplaylist
+    return yt_dlp.YoutubeDL(options)
 
 
-def describe_youtube_error(error: Exception) -> str:
+def describe_soundcloud_error(error: Exception) -> str:
     message = str(error)
-    normalized_message = message.lower().replace("’", "'")
+    normalized = message.lower()
 
-    print(f"[LOG DE ERRO DO PLAYER/YTDLP]: {type(error).__name__}: {message}", flush=True)
+    print(f"[LOG DE ERRO DO PLAYER/SOUNDCLOUD]: {type(error).__name__}: {message}", flush=True)
     traceback.print_exc()
 
-    if "confirm you're not a bot" in normalized_message:
-        cookie_file = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
-        if not cookie_file:
-            return (
-                "O YouTube exigiu autenticação, mas YOUTUBE_COOKIES_FILE "
-                "não está definida no processo do bot."
-            )
-        if not Path(cookie_file).is_file():
-            return (
-                "YOUTUBE_COOKIES_FILE está definida, mas o arquivo não foi "
-                "encontrado no servidor."
-            )
-        return (
-            "O arquivo de cookies foi encontrado, mas o YouTube os "
-            "recusou. Atualize os cookies Netscape recentes."
-        )
+    if "404" in normalized or "not found" in normalized:
+        return "Essa faixa ou playlist do SoundCloud não foi encontrada ou ficou privada."
 
-    if isinstance(error, FileNotFoundError):
-        return (
-            "O arquivo de cookies configurado não foi encontrado no servidor."
-        )
+    if "403" in normalized or "geo" in normalized or "region" in normalized:
+        return "O SoundCloud bloqueou o acesso a essa faixa na região do servidor."
 
-    if "sign in to confirm your age" in normalized_message or "age-restricted" in normalized_message:
-        return "Esta música possui restrição de idade no YouTube e não pode ser reproduzida."
+    if "unavailable" in normalized or "removed" in normalized:
+        return "Essa música do SoundCloud está indisponível ou foi removida."
 
-    if "video unavailable" in normalized_message or "unavailable" in normalized_message:
-        return "Este vídeo ou música está indisponível ou foi removido."
-
-    if "copyright" in normalized_message:
-        return "Esta música foi bloqueada devido a direitos autorais."
-
-    return f"Erro ao processar áudio: {message}"
+    return f"Erro ao processar áudio do SoundCloud: {message}"
 
 
 @dataclass
@@ -205,21 +152,21 @@ def format_duration(seconds: float | None) -> str:
 
     total_seconds = int(seconds)
     hours, remainder = divmod(total_seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
+    minutes, secs = divmod(remainder, 60)
     if hours:
-        return f"{hours}h {minutes}min {seconds}s"
+        return f"{hours}h {minutes}min {secs}s"
     if minutes:
-        return f"{minutes}min {seconds}s"
-    return f"{seconds}s"
+        return f"{minutes}min {secs}s"
+    return f"{secs}s"
 
 
 def format_elapsed(seconds: float) -> str:
     total_seconds = max(0, int(seconds))
     minutes, remainder = divmod(total_seconds, 60)
-    hours, minutes = divmod(minutes, 60)
+    hours, mins = divmod(minutes, 60)
     if hours:
-        return f"{hours}h {minutes}min {remainder}s"
-    return f"{minutes}min {remainder}s"
+        return f"{hours}h {mins}min {remainder}s"
+    return f"{mins}min {remainder}s"
 
 
 def format_clock(seconds: float | None) -> str:
@@ -230,18 +177,26 @@ def format_clock(seconds: float | None) -> str:
 
     total_seconds = int(seconds)
     hours, remainder = divmod(total_seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
+    minutes, secs = divmod(remainder, 60)
     if hours:
-        return f"{hours}:{minutes:02}:{seconds:02}"
-    return f"{minutes}:{seconds:02}"
+        return f"{hours}:{minutes:02}:{secs:02}"
+    return f"{minutes}:{secs:02}"
+
+
+def _build_search_query(query: str) -> str:
+    cleaned = query.strip()
+    if cleaned.startswith(("http://", "https://", "scsearch:")):
+        return cleaned
+    return f"scsearch1:{cleaned}"
 
 
 def extract_track(query: str) -> Track:
-    with youtube_dl_instance() as ytdl:
-        result = ytdl.extract_info(query, download=False)
+    search_target = _build_search_query(query)
+    with soundcloud_dl_instance(noplaylist=True) as ytdl:
+        result = ytdl.extract_info(search_target, download=False)
 
     if result is None:
-        raise ValueError("Não encontrei essa música.")
+        raise ValueError("Não encontrei essa música no SoundCloud.")
 
     if "entries" in result:
         result = next(
@@ -250,11 +205,15 @@ def extract_track(query: str) -> Track:
         )
 
     if result is None:
-        raise ValueError("Não encontrei resultados para essa busca.")
+        raise ValueError("Não encontrei resultados no SoundCloud para essa busca.")
 
-    webpage_url = result.get("webpage_url") or result.get("original_url")
+    webpage_url = (
+        result.get("webpage_url")
+        or result.get("original_url")
+        or result.get("url")
+    )
     if not webpage_url:
-        raise ValueError("Não consegui obter o link dessa música.")
+        raise ValueError("Não consegui obter o link dessa música no SoundCloud.")
 
     return Track(
         title=result.get("title") or "Música sem título",
@@ -266,7 +225,7 @@ def extract_track(query: str) -> Track:
             or result.get("creator")
             or result.get("uploader")
             or result.get("channel")
-            or "Desconhecido"
+            or "SoundCloud"
         ),
         duration=result.get("duration"),
         thumbnail=result.get("thumbnail"),
@@ -274,37 +233,19 @@ def extract_track(query: str) -> Track:
 
 
 def extract_playlist_tracks(url: str) -> list[Track]:
-    options = YTDL_OPTIONS.copy()
-    options['noplaylist'] = False
-    cookie_file = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
-    temporary_cookie_file = None
-
-    try:
-        if cookie_file:
-            source_cookie_file = Path(cookie_file)
-            if not source_cookie_file.is_file():
-                raise FileNotFoundError("O arquivo de cookies configurado não existe.")
-
-            with tempfile.NamedTemporaryFile(
-                prefix="youtube-cookies-", suffix=".txt", delete=False
-            ) as temporary_file:
-                temporary_cookie_file = Path(temporary_file.name)
-                temporary_file.write(source_cookie_file.read_bytes())
-
-            options["cookiefile"] = str(temporary_cookie_file)
-
-        with yt_dlp.YoutubeDL(options) as ytdl:
-            result = ytdl.extract_info(url, download=False)
-    finally:
-        if temporary_cookie_file:
-            temporary_cookie_file.unlink(missing_ok=True)
+    with soundcloud_dl_instance(noplaylist=False) as ytdl:
+        result = ytdl.extract_info(url.strip(), download=False)
 
     if result is None:
-        raise ValueError("Não foi possível carregar os dados desta playlist.")
+        raise ValueError("Não foi possível carregar os dados dessa playlist no SoundCloud.")
 
     entries = result.get("entries")
     if entries is None:
-        webpage_url = result.get("webpage_url") or result.get("original_url")
+        webpage_url = (
+            result.get("webpage_url")
+            or result.get("original_url")
+            or result.get("url")
+        )
         if not webpage_url:
             raise ValueError("Não foi possível obter o link da faixa.")
         return [
@@ -318,24 +259,24 @@ def extract_playlist_tracks(url: str) -> list[Track]:
                     or result.get("creator")
                     or result.get("uploader")
                     or result.get("channel")
-                    or "Desconhecido"
+                    or "SoundCloud"
                 ),
                 duration=result.get("duration"),
                 thumbnail=result.get("thumbnail"),
             )
         ]
 
-    tracks = []
+    tracks: list[Track] = []
     for entry in entries:
         if entry is None:
             continue
-        webpage_url = entry.get("webpage_url") or entry.get("original_url")
+        webpage_url = (
+            entry.get("webpage_url")
+            or entry.get("original_url")
+            or entry.get("url")
+        )
         if not webpage_url:
-            video_id = entry.get("id")
-            if video_id:
-                webpage_url = f"https://www.youtube.com/watch?v={video_id}"
-            else:
-                continue
+            continue
 
         tracks.append(
             Track(
@@ -348,7 +289,7 @@ def extract_playlist_tracks(url: str) -> list[Track]:
                     or entry.get("creator")
                     or entry.get("uploader")
                     or entry.get("channel")
-                    or "Desconhecido"
+                    or "SoundCloud"
                 ),
                 duration=entry.get("duration"),
                 thumbnail=entry.get("thumbnail"),
@@ -358,11 +299,11 @@ def extract_playlist_tracks(url: str) -> list[Track]:
 
 
 def extract_audio_url(url: str) -> tuple[str, dict[str, str]]:
-    with youtube_dl_instance() as ytdl:
+    with soundcloud_dl_instance(noplaylist=True) as ytdl:
         result = ytdl.extract_info(url, download=False)
 
     if result is None:
-        raise ValueError("Não foi possível abrir o áudio.")
+        raise ValueError("Não foi possível abrir o áudio no SoundCloud.")
 
     if "entries" in result:
         result = next(
@@ -372,7 +313,7 @@ def extract_audio_url(url: str) -> tuple[str, dict[str, str]]:
 
     audio_url = result.get("url") if result else None
     if not audio_url:
-        raise ValueError("O servidor não retornou um endereço de áudio válido.")
+        raise ValueError("O SoundCloud não retornou um endereço de áudio válido.")
 
     audio_headers = result.get("http_headers") or {}
     return audio_url, audio_headers
@@ -380,8 +321,8 @@ def extract_audio_url(url: str) -> tuple[str, dict[str, str]]:
 
 class MusicLoopModal(discord.ui.Modal, title="Tocar uma música em Loop"):
     query = discord.ui.TextInput(
-        label="Nome ou Link da Música",
-        placeholder="Digite o nome ou link da música...",
+        label="Nome ou Link do SoundCloud",
+        placeholder="Digite o nome ou link da música no SoundCloud...",
         required=True,
         max_length=200,
     )
@@ -402,14 +343,14 @@ class MusicLoopModal(discord.ui.Modal, title="Tocar uma música em Loop"):
             print(f"[ERRO AO BUSCAR MÚSICA EM LOOP] {error}", flush=True)
             traceback.print_exc()
             await interaction.followup.send(
-                f"<:wrong:1554659471223947324> Não achei a música especificada: {describe_youtube_error(error)}",
+                f"<:wrong:1554659471223947324> Não achei a música especificada: {describe_soundcloud_error(error)}",
                 ephemeral=True,
             )
             return
 
         voice = self.guild.voice_client
         if voice is None or not voice.is_connected():
-            if interaction.user.voice and interaction.user.voice.channel:
+            if isinstance(interaction.user, discord.Member) and interaction.user.voice and interaction.user.voice.channel:
                 try:
                     voice = await interaction.user.voice.channel.connect()
                 except Exception as e:
@@ -549,9 +490,7 @@ class Music(commands.Cog):
         )
         embed.add_field(
             name="Progresso",
-            value=(
-                f"🔘──────────── [0:00 / {format_clock(track.duration)}]"
-            ),
+            value=f"🔘──────────── [0:00 / {format_clock(track.duration)}]",
             inline=False,
         )
         embed.set_footer(text=f"Música {action} por {user.display_name}")
@@ -599,6 +538,7 @@ class Music(commands.Cog):
             if not state.history or state.history[-1].url != track.url:
                 state.history.append(track)
 
+            playback_failed = False
             try:
                 audio_url, audio_headers = await asyncio.to_thread(
                     extract_audio_url,
@@ -628,6 +568,7 @@ class Music(commands.Cog):
                     **ffmpeg_options,
                 )
                 finished = asyncio.Event()
+                after_error: list[Exception | None] = [None]
 
                 def record_audio_levels(peak: int, rms: float) -> None:
                     state.pcm_peak = peak
@@ -635,6 +576,7 @@ class Music(commands.Cog):
 
                 def after(error: Exception | None) -> None:
                     if error:
+                        after_error[0] = error
                         print(f"[ERRO DE ÁUDIO] Erro ao reproduzir: {error}", flush=True)
                         traceback.print_exc()
                     self.bot.loop.call_soon_threadsafe(finished.set)
@@ -644,19 +586,14 @@ class Music(commands.Cog):
                     monitored_source,
                     volume=state.volume / 100,
                 )
-                voice.play(
-                    volume_source,
-                    after=after,
-                    bitrate=256,
-                    fec=False,
-                    bandwidth="full",
-                    signal_type="music",
-                )
+                voice.play(volume_source, after=after)
+
                 state.preparing = False
                 state.started_at = asyncio.get_running_loop().time()
                 state.elapsed = 0
                 state.last_error = None
                 state.last_failed_track = None
+
                 if channel:
                     await channel.send(
                         f"▶️ Tocando agora: "
@@ -664,12 +601,17 @@ class Music(commands.Cog):
                     )
                 await finished.wait()
 
-                if state.loop and generation == state.generation:
+                if after_error[0] is not None:
+                    playback_failed = True
+                    state.last_error = f"{type(after_error[0]).__name__}: {after_error[0]}"
+                    state.last_failed_track = track
+                elif state.loop and generation == state.generation:
                     state.queue.insert(0, track)
 
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                playback_failed = True
                 state.last_error = f"{type(error).__name__}: {error}"
                 state.last_failed_track = track
                 print(
@@ -681,9 +623,11 @@ class Music(commands.Cog):
                     await channel.send(
                         f"<:wrong:1554659471223947324> Não consegui reproduzir "
                         f"<a:MusicNotes:1554875954281717761> **{track.title}**. "
-                        f"{describe_youtube_error(error)}"
+                        f"{describe_soundcloud_error(error)}"
                     )
             finally:
+                if playback_failed:
+                    state.loop = False
                 state.preparing = False
                 state.current = None
                 state.started_at = None
@@ -707,8 +651,8 @@ class Music(commands.Cog):
                     except Exception as e:
                         print(f"[ERRO AO ENVIAR EMBED DE FIM DE FILA] {e}", flush=True)
 
-    @app_commands.command(name="play", description="Toca uma música")
-    @app_commands.describe(busca="Link ou nome da música")
+    @app_commands.command(name="play", description="Toca uma música do SoundCloud")
+    @app_commands.describe(busca="Link ou nome da música no SoundCloud")
     async def play(self, interaction: discord.Interaction, busca: str) -> None:
         if interaction.guild is None:
             await interaction.response.send_message(
@@ -733,7 +677,7 @@ class Music(commands.Cog):
             traceback.print_exc()
             await interaction.followup.send(
                 f"<:wrong:1554659471223947324> Não encontrei essa música: "
-                f"{describe_youtube_error(error)}"
+                f"{describe_soundcloud_error(error)}"
             )
             return
 
@@ -788,8 +732,8 @@ class Music(commands.Cog):
 
     importar_group = app_commands.Group(name="importar", description="Comandos para importar playlists")
 
-    @importar_group.command(name="playlist", description="Importa uma playlist externa (SoundCloud, Deezer, Spotify, etc.)")
-    @app_commands.describe(link="Link da playlist externa")
+    @importar_group.command(name="playlist", description="Importa uma playlist do SoundCloud")
+    @app_commands.describe(link="Link da playlist do SoundCloud")
     async def importar_playlist(self, interaction: discord.Interaction, link: str) -> None:
         if interaction.guild is None:
             await interaction.response.send_message(
@@ -813,7 +757,7 @@ class Music(commands.Cog):
             print(f"[ERRO AO IMPORTAR PLAYLIST] {error}", flush=True)
             traceback.print_exc()
             await interaction.followup.send(
-                f"<:wrong:1554659471223947324> Não foi possível importar a playlist: {describe_youtube_error(error)}"
+                f"<:wrong:1554659471223947324> Não foi possível importar a playlist: {describe_soundcloud_error(error)}"
             )
             return
 
@@ -1039,14 +983,14 @@ class Music(commands.Cog):
 
         embed = discord.Embed(
             title="<:info:1554875585359118547> Informações do player",
-            description="Status e comandos disponíveis para o player de música.",
+            description="Status e comandos disponíveis para o player de música (SoundCloud).",
             color=discord.Color.green(),
             timestamp=interaction.created_at,
         )
-        embed.add_field(name="Fornecedor", value="SoundCloud / YouTube", inline=True)
+        embed.add_field(name="Fornecedor", value="SoundCloud", inline=True)
         embed.add_field(
             name="Qualidade",
-            value="256 Kbps · Áudio de qualidade ótima",
+            value="Áudio via FFmpeg / Opus",
             inline=True,
         )
         embed.add_field(
