@@ -1150,13 +1150,31 @@ class Ticket(commands.Cog):
 
         if isinstance(log_channel, (discord.TextChannel, discord.Thread)):
             try:
-                send_kwargs = {
-                    "view": components_v2(embed),
-                    "allowed_mentions": discord.AllowedMentions.none(),
-                }
+                view_payload = components_v2(embed)
                 if transcript_file is not None:
-                    send_kwargs["file"] = transcript_file
-                await log_channel.send(**send_kwargs)
+                    try:
+                        await log_channel.send(
+                            view=view_payload,
+                            file=transcript_file,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                    except TypeError:
+                        # Se o helper/wrapper de Components v2 não aceitar file junto com view
+                        await log_channel.send(
+                            view=view_payload,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                        transcript_file.fp.seek(0)
+                        await log_channel.send(
+                            content=f"Transcript de `#{channel.name}`:",
+                            file=transcript_file,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                else:
+                    await log_channel.send(
+                        view=view_payload,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
             except (discord.Forbidden, discord.HTTPException) as error:
                 print(
                     f"Não foi possível enviar log de fechamento "
