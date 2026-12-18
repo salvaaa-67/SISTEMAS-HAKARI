@@ -660,15 +660,13 @@ class Ticket(commands.Cog):
         guild: discord.Guild,
     ) -> discord.File | None:
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            print(f"[transcript] Canal inválido ou None: {type(channel)}", flush=True)
             return None
+
         try:
             import chat_exporter
-        except ImportError:
-            print(
-                f"chat-exporter não instalado; pulando transcript "
-                f"(guild={guild.id}, channel={channel.id}).",
-                flush=True,
-            )
+        except ImportError as error:
+            print(f"[transcript] chat_exporter NÃO instalado no runtime: {error}", flush=True)
             return None
 
         try:
@@ -681,7 +679,7 @@ class Ticket(commands.Cog):
             )
         except Exception as error:
             print(
-                f"Falha ao gerar transcript HTML "
+                f"[transcript] ERRO no chat_exporter.export "
                 f"(guild={guild.id}, channel={channel.id}): "
                 f"{type(error).__name__}: {error}",
                 flush=True,
@@ -689,6 +687,7 @@ class Ticket(commands.Cog):
             return None
 
         if not transcript_html:
+            print(f"[transcript] export retornou vazio/None em #{channel.name}", flush=True)
             return None
 
         safe_name = _ticket_slug(channel.name) or f"ticket-{channel.id}"
