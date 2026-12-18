@@ -4,6 +4,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
+import io
 
 import discord
 from discord import app_commands
@@ -653,6 +654,49 @@ class Ticket(commands.Cog):
         name="ticket", description="Gerencie o painel de tickets do servidor"
     )
 
+    async def _build_transcript_file(
+        self,
+        channel: discord.abc.GuildChannel | None,
+        guild: discord.Guild,
+    ) -> discord.File | None:
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            return None
+        try:
+            import chat_exporter
+        except ImportError:
+            print(
+                f"chat-exporter não instalado; pulando transcript "
+                f"(guild={guild.id}, channel={channel.id}).",
+                flush=True,
+            )
+            return None
+
+        try:
+            transcript_html = await chat_exporter.export(
+                channel,
+                limit=None,
+                tz_info="America/Sao_Paulo",
+                guild=guild,
+                bot=self.bot,
+            )
+        except Exception as error:
+            print(
+                f"Falha ao gerar transcript HTML "
+                f"(guild={guild.id}, channel={channel.id}): "
+                f"{type(error).__name__}: {error}",
+                flush=True,
+            )
+            return None
+
+        if not transcript_html:
+            return None
+
+        safe_name = _ticket_slug(channel.name) or f"ticket-{channel.id}"
+        return discord.File(
+            io.BytesIO(transcript_html.encode("utf-8")),
+            filename=f"transcript-{safe_name}.html",
+        )
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.pool: Pool | None = None
@@ -1103,12 +1147,17 @@ class Ticket(commands.Cog):
             value=closed_by.mention if closed_by is not None else "Saída do servidor",
             inline=True,
         )
+        transcript_file = await self._build_transcript_file(channel, guild)
+
         if isinstance(log_channel, (discord.TextChannel, discord.Thread)):
             try:
-                await log_channel.send(
-                    view=components_v2(embed),
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
+                send_kwargs = {
+                    "view": components_v2(embed),
+                    "allowed_mentions": discord.AllowedMentions.none(),
+                }
+                if transcript_file is not None:
+                    send_kwargs["file"] = transcript_file
+                await log_channel.send(**send_kwargs)
             except (discord.Forbidden, discord.HTTPException) as error:
                 print(
                     f"Não foi possível enviar log de fechamento "
