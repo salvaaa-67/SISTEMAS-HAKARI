@@ -10,3 +10,4 @@ aiohttp
 Pillow
 pytesseract>=0.3.10
 psutil
+chat-exporter
