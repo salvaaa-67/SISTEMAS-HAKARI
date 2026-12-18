@@ -1149,37 +1149,39 @@ class Ticket(commands.Cog):
         transcript_file = await self._build_transcript_file(channel, guild)
 
         if isinstance(log_channel, (discord.TextChannel, discord.Thread)):
+            # Mensagem 1: Log do ticket fechado
             try:
-                view_payload = components_v2(embed)
-                if transcript_file is not None:
-                    try:
-                        await log_channel.send(
-                            view=view_payload,
-                            file=transcript_file,
-                            allowed_mentions=discord.AllowedMentions.none(),
-                        )
-                    except TypeError:
-                        # Se o helper/wrapper de Components v2 não aceitar file junto com view
-                        await log_channel.send(
-                            view=view_payload,
-                            allowed_mentions=discord.AllowedMentions.none(),
-                        )
-                        transcript_file.fp.seek(0)
-                        await log_channel.send(
-                            content=f"Transcript de `#{channel.name}`:",
-                            file=transcript_file,
-                            allowed_mentions=discord.AllowedMentions.none(),
-                        )
-                else:
-                    await log_channel.send(
-                        view=view_payload,
-                        allowed_mentions=discord.AllowedMentions.none(),
-                    )
+                await log_channel.send(
+                    view=components_v2(embed),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
             except (discord.Forbidden, discord.HTTPException) as error:
                 print(
                     f"Não foi possível enviar log de fechamento "
                     f"(guild={guild.id}, ticket={ticket['channel_id']}): "
                     f"{type(error).__name__}: {error}",
+                    flush=True,
+                )
+
+            # Mensagem 2: Arquivo do transcript
+            if transcript_file is not None:
+                try:
+                    await log_channel.send(
+                        content=f"Transcript de `#{channel.name}`",
+                        file=transcript_file,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except (discord.Forbidden, discord.HTTPException) as error:
+                    print(
+                        f"Não foi possível enviar o arquivo de transcript "
+                        f"(guild={guild.id}, ticket={ticket['channel_id']}): "
+                        f"{type(error).__name__}: {error}",
+                        flush=True,
+                    )
+            else:
+                print(
+                    f"[transcript] transcript_file veio None em "
+                    f"(guild={guild.id}, ticket={ticket['channel_id']}).",
                     flush=True,
                 )
         else:
