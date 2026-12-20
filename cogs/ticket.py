@@ -5,6 +5,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 import io
+import asyncio
 
 import discord
 from discord import app_commands
@@ -41,6 +42,7 @@ DEFAULT_TICKET_CONFIG = {
     "ticket": {
         "title": "Ticket de {tipo}",
         "description": "Olá {usuario}! Descreva seu caso para que a equipe possa ajudar.",
+        "footer": "",
         "image_url": "",
     },
     "types": [
@@ -108,12 +110,12 @@ def validate_ticket_config(value: object) -> dict:
         if image_url and not _is_https_url(image_url):
             raise ValueError(f"`{section}.image_url` precisa ser uma URL HTTPS.")
         config[section]["image_url"] = image_url
+        footer = config[section].get("footer", "")
+        if not isinstance(footer, str) or len(footer) > 2048:
+            raise ValueError(f"`{section}.footer` precisa ter até 2048 caracteres.")
+        config[section]["footer"] = footer.strip()
 
     panel = config["panel"]
-    footer = panel.get("footer", "")
-    if not isinstance(footer, str) or len(footer) > 2048:
-        raise ValueError("`panel.footer` precisa ter até 2048 caracteres.")
-    panel["footer"] = footer.strip()
     if "select_menus" not in value.get("panel", {}):
         panel["select_menus"] = [
             {
@@ -699,6 +701,7 @@ class Ticket(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.pool: Pool | None = None
+        self._auto_claim_locks: dict[int, asyncio.Lock] = {}
 
     async def cog_load(self) -> None:
         self.pool = await create_pool()
@@ -939,16 +942,28 @@ class Ticket(commands.Cog):
                         ticket_embed_config["title"]
                         .replace("{tipo}", ticket_type["name"])
                         .replace("{usuario}", opener.display_name)
+                        .replace("{numero}", str(ticket_number))
                     )
                     description = (
                         ticket_embed_config["description"]
                         .replace("{tipo}", ticket_type["name"])
                         .replace("{usuario}", opener.mention)
                         .replace("{cargos_suporte}", roles_text)
+                        .replace("{numero}", str(ticket_number))
+                    )
+                    footer = (
+                        ticket_embed_config["footer"]
+                        .replace("{tipo}", ticket_type["name"])
+                        .replace("{usuario}", opener.display_name)
+                        .replace("{cargos_suporte}", roles_text)
+                        .replace("{numero}", str(ticket_number))
+                    )
+                    footer_text = footer[:2048] or (
+                        f"Ticket aberto por {opener} · ID {opener.id}"
                     )
                     embed = discord.Embed(
                         title=title[:256] or "Ticket",
-                        description=description[:1200] or None,
+                        description=description[:3500] or None,
                         color=discord.Color.blurple(),
                         timestamp=datetime.fromtimestamp(now, timezone.utc),
                     )
@@ -967,7 +982,19 @@ class Ticket(commands.Cog):
                                 value=(answer or "*(sem resposta)*")[:250],
                                 inline=False,
                             )
-                    embed.set_footer(text=f"Ticket aberto por {opener} · ID {opener.id}")
+                    fixed_embed_text = (
+                        len(title[:256])
+                        + len(footer_text)
+                        + sum(
+                            len(field.name or "") + len(field.value or "")
+                            for field in embed.fields
+                        )
+                    )
+                    description_limit = max(0, 6000 - fixed_embed_text)
+                    embed.description = (
+                        description[: min(3500, description_limit)] or None
+                    )
+                    embed.set_footer(text=footer_text)
                     content = f"{opener.mention} {roles_text}".strip()
                     await channel.send(
                         view=components_v2(
@@ -992,68 +1019,114 @@ class Ticket(commands.Cog):
                     raise
         return channel
 
-    async def claim_ticket(self, interaction: discord.Interaction) -> None:
+    def _channel_claim_lock(self, channel_id: int) -> asyncio.Lock:
+        lock = self._auto_claim_locks.get(channel_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._auto_claim_locks[channel_id] = lock
+        return lock
+
+    async def _apply_claim(
+        self,
+        guild: discord.Guild,
+        channel: discord.abc.GuildChannel | None,
+        ticket,
+        staff_member: discord.Member,
+        *,
+        only_if_unclaimed: bool = False,
+    ) -> bool:
         if self.pool is None:
             raise RuntimeError("O banco de tickets ainda não está disponível.")
-        await self.pool.execute(
-            "UPDATE hakari_tickets SET claimed_by = $1 WHERE channel_id = $2 AND status = 'open'",
-            interaction.user.id,
-            interaction.channel_id,
-        )
-        ticket = await self.get_open_ticket(interaction.channel_id)
+
+        channel_id = int(ticket["channel_id"])
+        if only_if_unclaimed:
+            ticket = await self.pool.fetchrow(
+                """
+                UPDATE hakari_tickets
+                SET claimed_by = $1
+                WHERE channel_id = $2 AND status = 'open' AND claimed_by IS NULL
+                RETURNING *
+                """,
+                staff_member.id,
+                channel_id,
+            )
+            if ticket is None:
+                return False
+        else:
+            await self.pool.execute(
+                "UPDATE hakari_tickets SET claimed_by = $1 WHERE channel_id = $2 AND status = 'open'",
+                staff_member.id,
+                channel_id,
+            )
+            ticket = await self.get_open_ticket(channel_id)
+
+        if ticket is None:
+            return False
+
         if (
-            ticket is not None
-            and ticket["ticket_number"] is not None
-            and isinstance(interaction.channel, discord.TextChannel)
-            and interaction.guild is not None
+            ticket["ticket_number"] is not None
+            and isinstance(channel, discord.TextChannel)
         ):
-            opener = interaction.guild.get_member(int(ticket["opener_id"]))
+            opener = guild.get_member(int(ticket["opener_id"]))
             if opener is None:
                 try:
-                    opener = await interaction.guild.fetch_member(
-                        int(ticket["opener_id"])
-                    )
+                    opener = await guild.fetch_member(int(ticket["opener_id"]))
                 except discord.NotFound:
                     opener = None
                 except (discord.Forbidden, discord.HTTPException) as error:
                     print(
                         f"Não foi possível buscar quem abriu o ticket "
-                        f"(guild={interaction.guild.id}, "
-                        f"user={ticket['opener_id']}): "
+                        f"(guild={guild.id}, user={ticket['opener_id']}): "
                         f"{type(error).__name__}: {error}",
                         flush=True,
                     )
             if opener is not None:
                 template = self.setting(
-                    interaction.guild.id,
+                    guild.id,
                     "tickets_channel_name",
                     DEFAULT_TICKET_CHANNEL_NAME,
                 )
                 if not isinstance(template, str) or not template.strip():
                     template = DEFAULT_TICKET_CHANNEL_NAME
                 try:
-                    await interaction.channel.edit(
+                    await channel.edit(
                         name=_ticket_channel_name(
                             template,
                             opener,
                             int(ticket["ticket_number"]),
-                            interaction.user,
+                            staff_member,
                         ),
-                        reason=f"Ticket assumido por {interaction.user}",
+                        reason=f"Ticket assumido por {staff_member}",
                     )
                 except (discord.Forbidden, discord.HTTPException) as error:
                     print(
                         f"Não foi possível atualizar o nome do ticket "
-                        f"(channel={interaction.channel_id}, "
-                        f"staff={interaction.user.id}): "
+                        f"(channel={channel_id}, staff={staff_member.id}): "
                         f"{type(error).__name__}: {error}",
                         flush=True,
                     )
-        await interaction.followup.send(
-            f"{interaction.user.mention} assumiu este ticket.",
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions(users=True),
+        return True
+
+    async def claim_ticket(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return
+        ticket = await self.get_open_ticket(interaction.channel_id)
+        if ticket is None:
+            return await interaction.followup.send(
+                "Este ticket não está aberto.", ephemeral=True
+            )
+        claimed = await self._apply_claim(
+            interaction.guild,
+            interaction.channel,
+            ticket,
+            interaction.user,
         )
+        if claimed:
+            await interaction.followup.send(
+                f"{interaction.user.mention} assumiu este ticket.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions(users=True),
+            )
 
     async def moderate_opener(
         self, interaction: discord.Interaction, ticket, action: str
@@ -1365,6 +1438,41 @@ class Ticket(commands.Cog):
             int(datetime.now(timezone.utc).timestamp()),
             message.channel.id,
         )
+
+        if not isinstance(message.author, discord.Member):
+            return
+        support_roles = self.support_role_ids(message.guild.id)
+        if not support_roles or not any(
+            role.id in support_roles for role in message.author.roles
+        ):
+            return
+
+        async with self._channel_claim_lock(message.channel.id):
+            ticket = await self.get_open_ticket(message.channel.id)
+            if ticket is None or ticket["claimed_by"] is not None:
+                return
+            claimed = await self._apply_claim(
+                message.guild,
+                message.channel,
+                ticket,
+                message.author,
+                only_if_unclaimed=True,
+            )
+        if not claimed:
+            return
+        if isinstance(message.channel, (discord.TextChannel, discord.Thread)):
+            try:
+                await message.channel.send(
+                    f"{message.author.mention} assumiu este ticket.",
+                    allowed_mentions=discord.AllowedMentions(users=True),
+                )
+            except (discord.Forbidden, discord.HTTPException) as error:
+                print(
+                    f"Não foi possível avisar auto-claim do ticket "
+                    f"(channel={message.channel.id}, staff={message.author.id}): "
+                    f"{type(error).__name__}: {error}",
+                    flush=True,
+                )
 
     @tasks.loop(minutes=1)
     async def check_inactive_tickets(self) -> None:

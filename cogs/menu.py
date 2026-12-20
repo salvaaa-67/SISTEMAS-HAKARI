@@ -337,7 +337,7 @@ SETTINGS = {
             "tickets_log_channel": ("Canal de logs", "channel"),
             "tickets_category": ("Categoria dos canais de tickets", "category"),
             "tickets_channel_name": ("Nome dos canais de tickets", "ticket_name"),
-            "tickets_config": ("Embed e botões do painel", "ticket_config"),
+            "tickets_config": ("Embeds e botões de tickets", "ticket_config"),
         },
     },
     "security": {
@@ -871,20 +871,20 @@ class TicketPanelModalTextInput(discord.ui.TextInput):
         return payload
 
 
-async def send_ticket_panel_modal(
+async def send_ticket_config_modal(
     interaction: discord.Interaction, modal: discord.ui.Modal
 ) -> None:
     try:
         await interaction.response.send_modal(modal)
     except discord.HTTPException as error:
         print(
-            "Não foi possível abrir o formulário do painel de tickets: "
+            "Não foi possível abrir o formulário de tickets: "
             f"{type(error).__name__}: {error}",
             flush=True,
         )
         if not interaction.response.is_done():
             await interaction.response.send_message(
-                "Não consegui abrir o formulário de tickets. "
+                "Não consegui abrir este formulário de tickets. "
                 "O erro foi registrado no console.",
                 ephemeral=True,
             )
@@ -981,6 +981,95 @@ class TicketPanelEmbedModal(HotReloadAwareModal):
         await self.menu.set_value(self.guild_id, "tickets_config", config)
         await interaction.followup.send(
             "Embed do painel salva. O próximo painel publicado usará as alterações.",
+            ephemeral=True,
+        )
+
+
+class TicketOpenEmbedModal(HotReloadAwareModal):
+    def __init__(self, menu: "Menu", guild_id: int):
+        super().__init__(title="Editar embed do ticket")
+        self.menu = menu
+        self.guild_id = guild_id
+        config = validate_ticket_config(
+            menu.get_value(guild_id, "tickets_config", ticket_config_defaults())
+        )
+        ticket = config["ticket"]
+        self.title_input = TicketPanelModalTextInput(
+            label=None,
+            default=ticket["title"][:256],
+            placeholder="Placeholders: {tipo}, {usuario}, {numero}",
+            max_length=256,
+            required=True,
+        )
+        self.description_input = TicketPanelModalTextInput(
+            label=None,
+            style=discord.TextStyle.paragraph,
+            default=ticket["description"][:3500],
+            placeholder="Placeholders: {tipo}, {usuario}, {cargos_suporte}, {numero}",
+            max_length=3500,
+            required=True,
+        )
+        self.footer_input = TicketPanelModalTextInput(
+            label=None,
+            default=ticket["footer"][:1024] or None,
+            placeholder="Placeholders: {tipo}, {usuario}, {cargos_suporte}, {numero}",
+            max_length=1024,
+            required=False,
+        )
+        self.image_upload = discord.ui.FileUpload(
+            required=False, min_values=0, max_values=1
+        )
+        self.add_item(discord.ui.Label(text="Título", component=self.title_input))
+        self.add_item(
+            discord.ui.Label(text="Descrição", component=self.description_input)
+        )
+        self.add_item(discord.ui.Label(text="Footer", component=self.footer_input))
+        self.add_item(discord.ui.Label(text="Foto", component=self.image_upload))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        config = validate_ticket_config(
+            self.menu.get_value(
+                self.guild_id, "tickets_config", ticket_config_defaults()
+            )
+        )
+        ticket = config["ticket"]
+        ticket["title"] = self.title_input.value.strip()
+        ticket["description"] = self.description_input.value.strip()
+        ticket["footer"] = self.footer_input.value.strip()
+        if not ticket["title"] or not ticket["description"]:
+            return await interaction.followup.send(
+                "Título e descrição não podem ficar vazios.", ephemeral=True
+            )
+        if self.image_upload.values:
+            attachment = self.image_upload.values[0]
+            suffix = Path(attachment.filename).suffix.lower()
+            if (
+                suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+                or (
+                    attachment.content_type
+                    and not attachment.content_type.startswith("image/")
+                )
+            ):
+                return await interaction.followup.send(
+                    "Envie uma imagem PNG, JPG, WEBP ou GIF.",
+                    ephemeral=True,
+                )
+            if attachment.size > 8 * 1024 * 1024:
+                return await interaction.followup.send(
+                    "A foto deve ter no máximo 8 MB.",
+                    ephemeral=True,
+                )
+            ticket["image_url"] = attachment.url
+        try:
+            config = validate_ticket_config(config)
+        except ValueError as error:
+            return await interaction.followup.send(
+                f"Não foi possível salvar a embed: {error}", ephemeral=True
+            )
+        await self.menu.set_value(self.guild_id, "tickets_config", config)
+        await interaction.followup.send(
+            "Embed do ticket salva. Os próximos tickets usarão as alterações.",
             ephemeral=True,
         )
 
@@ -1238,7 +1327,7 @@ class TicketPanelActionSelect(discord.ui.Select):
             modal = TicketSelectMenuModal(self.menu, self.guild_id)
         else:
             modal = TicketSelectMenuRemoveModal(self.menu, self.guild_id)
-        await send_ticket_panel_modal(interaction, modal)
+        await send_ticket_config_modal(interaction, modal)
 
 
 class WelcomeTextModal(HotReloadAwareModal):
@@ -2452,7 +2541,26 @@ class TicketPanelEmbedButton(discord.ui.Button):
                 f"A configuração atual do painel é inválida: {error}",
                 ephemeral=True,
             )
-        await send_ticket_panel_modal(interaction, modal)
+        await send_ticket_config_modal(interaction, modal)
+
+
+class TicketOpenEmbedButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(
+            label="Editar embed do ticket",
+            style=discord.ButtonStyle.primary,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: MenuView = self.view
+        try:
+            modal = TicketOpenEmbedModal(view.menu, interaction.guild_id)
+        except ValueError as error:
+            return await interaction.response.send_message(
+                f"A configuração atual do ticket é inválida: {error}",
+                ephemeral=True,
+            )
+        await send_ticket_config_modal(interaction, modal)
 
 
 class TicketPanelButtonsButton(discord.ui.Button):
@@ -3310,6 +3418,7 @@ class MenuView(ComponentsV2View):
                     f"Botões no painel: {len(ticket_config['panel']['buttons'])}\n"
                     f"Select Menus: {len(ticket_config['panel']['select_menus'])}\n"
                     f"Título do painel: {ticket_config['panel']['title']}\n"
+                    f"Título da embed do ticket: {ticket_config['ticket']['title']}\n"
                     f"Campos do formulário de abertura: "
                     f"{len(ticket_config['form_fields'])}"
                 )
@@ -3417,6 +3526,7 @@ class MenuView(ComponentsV2View):
                 self.add_item(TextSettingButton(self, label))
             elif kind == "ticket_config":
                 self.add_item(TicketPanelEmbedButton())
+                self.add_item(TicketOpenEmbedButton())
                 self.add_item(TicketPanelButtonsButton())
             elif kind == "ticket_name":
                 self.add_item(TicketChannelNameButton())
