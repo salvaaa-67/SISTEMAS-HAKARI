@@ -342,7 +342,7 @@ class HakariBot(commands.Bot):
         )
         status_messages = [
             f"⚡ Velocidade das entregas de presentes: {round(self.latency * 1000)}ms",
-            f"🎄 {sum(1 for _ in cog_files)} sistemas para te presentar um feliz natal ativos agora",
+            f"🎄 {sum(1 for _ in cog_files)} sistemas para te dar um 'feliz natal' ativos agora",
             f"🎅 Feito em Python por {OWNER_HAKARI} Noel",
             "🎁 Mais de 70 presentes de natal(comandos) disponíveis agora",
             "🎶 Jingle bells, jingle bells, jingle all the way!"
