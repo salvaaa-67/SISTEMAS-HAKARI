@@ -108,7 +108,7 @@ class MentionAudio(commands.Cog):
                         "model": model,
                         "messages": messages,
                         "max_tokens": 768,
-                        "reasoning": {"effort": "low", "max_tokens": 256},
+                        "reasoning": {"max_tokens": 256},
                         "include_reasoning": False,
                         "temperature": 0.9,
                     },
