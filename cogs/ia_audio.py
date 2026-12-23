@@ -22,10 +22,19 @@ OPENROUTER_MODELS = [
     "prime-intellect/intellect-4:free",
     "openrouter/free",
 ]
+OPENROUTER_RETRYABLE_STATUS_CODES = frozenset(
+    {400, 404, 408, 422, 429, 500, 502, 503, 504}
+)
 FISH_TTS_MODEL = "s2.1-pro-free"
 MAX_RESPONSE_WORDS = 130
 MAX_AUDIO_SECONDS = 59
 FFMPEG_EXECUTABLE = imageio_ffmpeg.get_ffmpeg_exe()
+
+
+class OpenRouterRequestError(RuntimeError):
+    def __init__(self, status_code: int, details: str) -> None:
+        self.status_code = status_code
+        super().__init__(f"OpenRouter respondeu com HTTP {status_code}: {details}")
 
 
 class FishVoiceNotFoundError(RuntimeError):
@@ -54,19 +63,7 @@ class MentionAudio(commands.Cog):
         async with request as response:
             if response.status >= 400:
                 details = (await response.text())[:500]
-                if (
-                    response.status == 404
-                    and url == OPENROUTER_API_URL
-                    and json_body is not None
-                ):
-                    raise RuntimeError(
-                        "O OpenRouter não encontrou o modelo "
-                        f"`{json_body.get('model', 'desconhecido')}` "
-                        f"(HTTP 404): {details}"
-                    )
-                raise RuntimeError(
-                    f"API retornou HTTP {response.status}: {details}"
-                )
+                raise OpenRouterRequestError(response.status, details)
             data = await response.json()
             if not isinstance(data, dict):
                 raise ValueError("A API retornou uma resposta JSON inválida.")
@@ -78,45 +75,147 @@ class MentionAudio(commands.Cog):
         openrouter_api_key: str,
         prompt: str,
     ) -> str:
-        data = await self._request_json(
-            session,
-            OPENROUTER_API_URL,
-            headers={"Authorization": f"Bearer {openrouter_api_key}"},
-            json_body={
-                "models": OPENROUTER_MODELS,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Responda em áudio como o Hakari: casual, amigável, descontraído e bem-humorado. Seja acolhedor e reaja ao que a pessoa realmente disse; evite respostas secas ou genéricas. Leia a mensagem inteira para captar a intenção, os detalhes e o contexto. Entenda ironia, sarcasmo, brincadeiras e zoações pelo contexto. Quando forem amistosas, entre na brincadeira e responda na mesma energia, com humor leve, sem humilhar nem transformar tudo em conflito. Se não estiver claro se a pessoa está brincando, responda com tato. Use português coloquial, gírias leves e abreviações naturais sem exagerar. Seja direto, mas caloroso. Não invente fatos nem presuma mensagens anteriores que não foram fornecidas. Não diga que é IA, bot ou programa sem necessidade; se perguntarem diretamente, responda com honestidade e siga o assunto sem insistir nisso. Não envie nem tente exibir fotos, imagens ou qualquer outra mídia. Escreva apenas texto simples, sem emojis, Markdown, links, listas ou formatação, pois a resposta será falada em voz alta. Mantenha-a concisa para caber em um áudio de até 50 segundos."
-                        ),
-                    },
-                    {"role": "user", "content": prompt[:2000]},
-                ],
-                "max_tokens": 512,
-                "reasoning": {"effort": "low"},
-                "include_reasoning": False,
-                "temperature": 0.9,
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Responda em áudio como o Hakari: casual, amigável, descontraído e bem-humorado. "
+                    "Seja acolhedor e reaja ao que a pessoa realmente disse; evite respostas secas ou genéricas. "
+                    "Leia a mensagem inteira para captar a intenção, os detalhes e o contexto. "
+                    "Entenda ironia, sarcasmo, brincadeiras e zoações pelo contexto. Quando forem amistosas, "
+                    "entre na brincadeira e responda na mesma energia, com humor leve, sem humilhar nem transformar "
+                    "tudo em conflito. Se não estiver claro se a pessoa está brincando, responda com tato. "
+                    "Use português coloquial, gírias leves e abreviações naturais sem exagerar. "
+                    "Seja direto, mas caloroso. Não invente fatos nem presuma mensagens anteriores que não "
+                    "foram fornecidas. Não diga que é IA, bot ou programa sem necessidade; se perguntarem "
+                    "diretamente, responda com honestidade e siga o assunto sem insistir nisso. Não envie nem "
+                    "tente exibir fotos, imagens ou qualquer outra mídia. Escreva apenas texto simples, sem emojis, "
+                    "Markdown, links, listas ou formatação, pois a resposta será falada em voz alta. "
+                    "Mantenha-a concisa para caber em um áudio de até 50 segundos."
+                ),
             },
-        )
-        try:
-            choice = data["choices"][0]
-            message = choice["message"]
-            text = message["content"]
-            if not isinstance(text, str):
-                raise TypeError("O conteúdo da resposta não é texto.")
-            text = text.strip()
-        except (KeyError, IndexError, TypeError, AttributeError) as error:
-            raise ValueError("A resposta do OpenRouter veio em formato inválido.") from error
+            {"role": "user", "content": prompt[:2000]},
+        ]
+        last_error: Exception | None = None
 
-        words = text.split()
-        if not words:
+        for model in OPENROUTER_MODELS:
+            try:
+                data = await self._request_json(
+                    session,
+                    OPENROUTER_API_URL,
+                    headers={"Authorization": f"Bearer {openrouter_api_key}"},
+                    json_body={
+                        "model": model,
+                        "messages": messages,
+                        "max_tokens": 768,
+                        "reasoning": {"effort": "low", "max_tokens": 256},
+                        "include_reasoning": False,
+                        "temperature": 0.9,
+                    },
+                )
+            except OpenRouterRequestError as error:
+                if error.status_code not in OPENROUTER_RETRYABLE_STATUS_CODES:
+                    raise
+                last_error = error
+                print(
+                    f"OpenRouter indisponível para {model} "
+                    f"(HTTP {error.status_code}); tentando o próximo modelo.",
+                    flush=True,
+                )
+                continue
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                last_error = error
+                print(
+                    f"Falha de conexão com OpenRouter para {model}: "
+                    f"{type(error).__name__}; tentando o próximo modelo.",
+                    flush=True,
+                )
+                continue
+
+            api_error = data.get("error")
+            if isinstance(api_error, dict):
+                try:
+                    status_code = int(api_error.get("code", 502))
+                except (TypeError, ValueError):
+                    status_code = 502
+                error = OpenRouterRequestError(
+                    status_code,
+                    json.dumps(api_error, ensure_ascii=False)[:500],
+                )
+                if status_code not in OPENROUTER_RETRYABLE_STATUS_CODES:
+                    raise error
+                last_error = error
+                print(
+                    f"OpenRouter retornou erro para {model} "
+                    f"(HTTP {status_code}); tentando o próximo modelo.",
+                    flush=True,
+                )
+                continue
+
+            choices = data.get("choices")
+            if not isinstance(choices, list) or not choices:
+                last_error = ValueError(
+                    f"OpenRouter não retornou choices para {model}."
+                )
+                continue
+            choice = choices[0]
+            if not isinstance(choice, dict):
+                last_error = ValueError(
+                    f"OpenRouter retornou uma choice inválida para {model}."
+                )
+                continue
+
             finish_reason = choice.get("finish_reason", "desconhecido")
-            raise ValueError(
-                "O OpenRouter não retornou texto final "
-                f"(finish_reason={finish_reason})."
-            )
-        return " ".join(words[:MAX_RESPONSE_WORDS])
+            if finish_reason == "content_filter":
+                message = choice.get("message")
+                refusal = message.get("refusal") if isinstance(message, dict) else None
+                if isinstance(refusal, str) and refusal.strip():
+                    return refusal.strip()
+                raise ValueError("O modelo bloqueou a resposta pelo filtro de conteúdo.")
+            if finish_reason == "error":
+                last_error = RuntimeError(
+                    f"OpenRouter encerrou a resposta de {model} com erro."
+                )
+                continue
+
+            message = choice.get("message")
+            if not isinstance(message, dict):
+                last_error = ValueError(
+                    f"OpenRouter não retornou uma mensagem válida para {model}."
+                )
+                continue
+            refusal = message.get("refusal")
+            if isinstance(refusal, str) and refusal.strip():
+                return refusal.strip()
+
+            content = message.get("content")
+            if isinstance(content, str):
+                response_text = content
+            elif isinstance(content, list):
+                text_parts = []
+                for part in content:
+                    if isinstance(part, str):
+                        text_parts.append(part)
+                    elif isinstance(part, dict):
+                        part_text = part.get("text", part.get("output_text"))
+                        if isinstance(part_text, str):
+                            text_parts.append(part_text)
+                response_text = " ".join(text_parts)
+            else:
+                response_text = ""
+
+            words = response_text.split()
+            if not words:
+                last_error = RuntimeError(
+                    f"OpenRouter retornou texto vazio de {model} "
+                    f"(finish_reason={finish_reason})."
+                )
+                continue
+            return " ".join(words[:MAX_RESPONSE_WORDS])
+
+        raise RuntimeError(
+            f"Nenhum modelo OpenRouter conseguiu gerar texto: {last_error}"
+        ) from last_error
 
     async def _generate_audio(
         self,
