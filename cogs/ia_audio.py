@@ -17,7 +17,7 @@ from discord.ext import commands
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 FISH_API_URL = "https://api.fish.audio"
-OPENROUTER_MODEL = "meta-llama/llama-3.1-8b-instruct"
+OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free"
 FISH_TTS_MODEL = "s2.1-pro-free"
 MAX_RESPONSE_WORDS = 130
 MAX_AUDIO_SECONDS = 59
@@ -56,7 +56,7 @@ class MentionAudio(commands.Cog):
                     and json_body is not None
                 ):
                     raise RuntimeError(
-                        "A Groq não encontrou o modelo "
+                        "O OpenRouter não encontrou o modelo "
                         f"`{json_body.get('model', 'desconhecido')}` "
                         f"(HTTP 404): {details}"
                     )
@@ -71,13 +71,13 @@ class MentionAudio(commands.Cog):
     async def _generate_text(
         self,
         session: aiohttp.ClientSession,
-        groq_api_key: str,
+        openrouter_api_key: str,
         prompt: str,
     ) -> str:
         data = await self._request_json(
             session,
             OPENROUTER_API_URL,
-            headers={"Authorization": f"Bearer {groq_api_key}"},
+            headers={"Authorization": f"Bearer {openrouter_api_key}"},
             json_body={
                 "model": OPENROUTER_MODEL,
                 "messages": [
@@ -89,8 +89,8 @@ class MentionAudio(commands.Cog):
                     },
                     {"role": "user", "content": prompt[:2000]},
                 ],
-                "max_completion_tokens": 512,
-                "reasoning_effort": "low",
+                "max_tokens": 512,
+                "reasoning": {"effort": "low"},
                 "include_reasoning": False,
                 "temperature": 0.9,
             },
@@ -103,13 +103,13 @@ class MentionAudio(commands.Cog):
                 raise TypeError("O conteúdo da resposta não é texto.")
             text = text.strip()
         except (KeyError, IndexError, TypeError, AttributeError) as error:
-            raise ValueError("A resposta do Groq veio em formato inválido.") from error
+            raise ValueError("A resposta do OpenRouter veio em formato inválido.") from error
 
         words = text.split()
         if not words:
             finish_reason = choice.get("finish_reason", "desconhecido")
             raise ValueError(
-                "O Groq não retornou texto final "
+                "O OpenRouter não retornou texto final "
                 f"(finish_reason={finish_reason})."
             )
         return " ".join(words[:MAX_RESPONSE_WORDS])
