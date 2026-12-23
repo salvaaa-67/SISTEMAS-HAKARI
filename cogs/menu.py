@@ -259,7 +259,10 @@ SETTINGS = {
     },  
     "admin": {
         "label": "Moderação",
-        "description": "Configure punições, armadilha e recursos da equipe.",
+        "description": (
+            "Configure punições, armadilha, cargos de acesso ao comando cl e "
+            "recursos da equipe."
+        ),
         "items": {
             "warn_additional_punishment": (
                 "Punição adicional da advertência",
@@ -283,6 +286,8 @@ SETTINGS = {
                 "Duração do silenciamento da armadilha (minutos)",
                 "number",
             ),
+            "cl_allowed_roles": ("Cargos permitidos para usar cl", "roles"),
+            "cl_denied_roles": ("Cargos bloqueados de usar cl", "roles"),
         },
     },
     "boost": {
@@ -3350,6 +3355,8 @@ class MenuView(ComponentsV2View):
             "security_flood_window": 5,
             "security_flood_message_length": 1000,
             "security_flood_action": "mute",
+            "cl_allowed_roles": [],
+            "cl_denied_roles": [],
         }
         value = self.menu.get_value(
             guild.id,
