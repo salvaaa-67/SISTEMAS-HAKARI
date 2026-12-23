@@ -17,7 +17,11 @@ from discord.ext import commands
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 FISH_API_URL = "https://api.fish.audio"
-OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+OPENROUTER_MODELS = [
+    "nvidia/nemotron-3.5-super-vl:free",
+    "prime-intellect/intellect-4:free",
+    "openrouter/free",
+]
 FISH_TTS_MODEL = "s2.1-pro-free"
 MAX_RESPONSE_WORDS = 130
 MAX_AUDIO_SECONDS = 59
@@ -79,7 +83,7 @@ class MentionAudio(commands.Cog):
             OPENROUTER_API_URL,
             headers={"Authorization": f"Bearer {openrouter_api_key}"},
             json_body={
-                "model": OPENROUTER_MODEL,
+                "models": OPENROUTER_MODELS,
                 "messages": [
                     {
                         "role": "system",
