@@ -8,8 +8,7 @@ from discord.ext import commands
 from .components_v2 import ComponentsV2View, components_v2
 from .database import create_pool
 
-
-ROBLOX_ICON = "<:c_roblox:1555606064890773554>"
+ROBLOX_ICON = "<:s_roblox:1586035923924029614>"
 ROBLOX_USERS_API = "https://users.roblox.com/v1/usernames/users"
 ROBLOX_AVATAR_API = "https://thumbnails.roblox.com/v1/users/avatar"
 ROBLOX_TIMEOUT = aiohttp.ClientTimeout(total=15, connect=5)

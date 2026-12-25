@@ -144,15 +144,12 @@ class LikeButton(discord.ui.Button):
             post["author_username"] or post["author_name"],
             post["caption"],
             post["image_filename"],
-            post["media_type"],
             count,
         )
         await interaction.message.edit(
             embeds=[],
             view=self.cog.post_layout(
                 embed,
-                post["image_filename"],
-                post["media_type"],
                 view=InstaPostView(self.cog, self.post_id),
             ),
             allowed_mentions=discord.AllowedMentions.none(),
@@ -551,7 +548,6 @@ class Insta(commands.Cog):
         author_username: str,
         caption: str,
         image_filename: str,
-        media_type: str,
         likes: int,
     ) -> discord.Embed:
         safe_author = discord.utils.escape_markdown(author_name)
@@ -570,24 +566,17 @@ class Insta(commands.Cog):
             color=discord.Color.blurple(),
         )
         embed.set_author(name=f"{safe_author} {EMOJI_INSTAGRAM}")
-        if media_type == "image":
-            embed.set_image(url=f"attachment://{image_filename}")
+        embed.set_image(url=f"attachment://{image_filename}")
         embed.set_footer(text=footer)
         return embed
 
     @staticmethod
     def post_layout(
         embed: discord.Embed,
-        filename: str,
-        media_type: str,
         *,
         view: ComponentsV2View | None = None,
     ) -> ComponentsV2View:
-        return components_v2(
-            embed,
-            view=view,
-            hero_url=f"attachment://{filename}" if media_type == "video" else None,
-        )
+        return components_v2(embed, view=view)
 
     async def reject_message(self, message: discord.Message, reason: str) -> None:
         try:
@@ -678,11 +667,10 @@ class Insta(commands.Cog):
                     message.author.name,
                     caption,
                     safe_filename,
-                    media_type,
                     0,
                 )
                 published = await message.channel.send(
-                    view=self.post_layout(embed, safe_filename, media_type),
+                    view=self.post_layout(embed),
                     file=discord.File(media_path, filename=safe_filename),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
@@ -749,7 +737,7 @@ class Insta(commands.Cog):
         try:
             await published.edit(
                 embeds=[],
-                view=self.post_layout(embed, safe_filename, media_type, view=view),
+                view=self.post_layout(embed, view=view),
             )
         except discord.HTTPException:
             await self.pool.execute(
