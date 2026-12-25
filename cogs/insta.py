@@ -16,9 +16,19 @@ from .components_v2 import (
 from .database import create_pool
 
 
-MAX_IMAGE_BYTES = 1024 ** 3
+MAX_MEDIA_BYTES = 1024 ** 3
+MAX_DISCORD_REQUEST_BYTES = 25 * 1024 ** 2
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+ALLOWED_VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm"}
 COMMENTS_PER_PAGE = 100
+EMOJI_ERROR = "<:wrong:1586034930838667405>"
+EMOJI_SUCCESS = "<:correct:1586034874362626062>"
+EMOJI_WARNING = "<:Warning:1586035176444657734>"
+EMOJI_INSTAGRAM = "<:_instagram:1586035920287834284>"
+
+
+def status_text(emoji: str, message: str) -> str:
+    return f"{emoji} {message}"
 
 
 class CommentModal(HotReloadAwareModal):
@@ -38,13 +48,17 @@ class CommentModal(HotReloadAwareModal):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if self.cog.pool is None:
             return await interaction.response.send_message(
-                "O Instagram está indisponível porque o banco de dados não conectou.",
+                status_text(
+                    EMOJI_WARNING,
+                    "O Instagram está indisponível porque o banco de dados não conectou.",
+                ),
                 ephemeral=True,
             )
         post = await self.cog.get_post(self.post_id)
         if post is None or post["guild_id"] != interaction.guild_id:
             return await interaction.response.send_message(
-                "Esta publicação não existe mais.", ephemeral=True
+                status_text(EMOJI_ERROR, "Esta publicação não existe mais."),
+                ephemeral=True,
             )
         await self.cog.pool.execute(
             """
@@ -57,7 +71,7 @@ class CommentModal(HotReloadAwareModal):
             self.comment_input.value.strip(),
         )
         await interaction.response.send_message(
-            "Comentário publicado.", ephemeral=True
+            status_text(EMOJI_SUCCESS, "Comentário publicado."), ephemeral=True
         )
 
 
@@ -87,14 +101,20 @@ class LikeButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         if self.cog.pool is None:
             return await interaction.response.send_message(
-                "O Instagram está indisponível porque o banco de dados não conectou.",
+                status_text(
+                    EMOJI_WARNING,
+                    "O Instagram está indisponível porque o banco de dados não conectou.",
+                ),
                 ephemeral=True,
             )
         await interaction.response.defer()
         post = await self.cog.get_post(self.post_id)
         if post is None or post["guild_id"] != interaction.guild_id:
             return await interaction.followup.send(
-                "Esta publicação não está disponível neste servidor.",
+                status_text(
+                    EMOJI_ERROR,
+                    "Esta publicação não está disponível neste servidor.",
+                ),
                 ephemeral=True,
             )
         inserted = await self.cog.pool.fetchval(
@@ -120,18 +140,26 @@ class LikeButton(discord.ui.Button):
         embed = self.cog.post_embed(
             interaction.guild,
             post["author_name"],
-            post["author_avatar"],
+            post["author_id"],
+            post["author_username"] or post["author_name"],
             post["caption"],
             post["image_filename"],
+            post["media_type"],
             count,
         )
         await interaction.message.edit(
             embeds=[],
-            view=components_v2(
-                embed, view=InstaPostView(self.cog, self.post_id)
+            view=self.cog.post_layout(
+                embed,
+                post["image_filename"],
+                post["media_type"],
+                view=InstaPostView(self.cog, self.post_id),
             ),
+            allowed_mentions=discord.AllowedMentions.none(),
         )
-        await interaction.followup.send(message, ephemeral=True)
+        await interaction.followup.send(
+            status_text(EMOJI_SUCCESS, message), ephemeral=True
+        )
 
 
 class CommentButton(discord.ui.Button):
@@ -149,13 +177,19 @@ class CommentButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         if self.cog.pool is None:
             return await interaction.response.send_message(
-                "O Instagram está indisponível porque o banco de dados não conectou.",
+                status_text(
+                    EMOJI_WARNING,
+                    "O Instagram está indisponível porque o banco de dados não conectou.",
+                ),
                 ephemeral=True,
             )
         post = await self.cog.get_post(self.post_id)
         if post is None or post["guild_id"] != interaction.guild_id:
             return await interaction.response.send_message(
-                "Esta publicação não está disponível neste servidor.",
+                status_text(
+                    EMOJI_ERROR,
+                    "Esta publicação não está disponível neste servidor.",
+                ),
                 ephemeral=True,
             )
         await interaction.response.send_modal(
@@ -178,13 +212,19 @@ class CommentsButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         if self.cog.pool is None:
             return await interaction.response.send_message(
-                "O Instagram está indisponível porque o banco de dados não conectou.",
+                status_text(
+                    EMOJI_WARNING,
+                    "O Instagram está indisponível porque o banco de dados não conectou.",
+                ),
                 ephemeral=True,
             )
         post = await self.cog.get_post(self.post_id)
         if post is None or post["guild_id"] != interaction.guild_id:
             return await interaction.response.send_message(
-                "Esta publicação não está disponível neste servidor.",
+                status_text(
+                    EMOJI_ERROR,
+                    "Esta publicação não está disponível neste servidor.",
+                ),
                 ephemeral=True,
             )
         comments = await self.cog.get_comments(self.post_id)
@@ -209,18 +249,27 @@ class DeletePostButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         if not isinstance(interaction.user, discord.Member) or not interaction.user.guild_permissions.manage_guild:
             return await interaction.response.send_message(
-                "Somente membros com a permissão Gerenciar Servidor podem apagar posts.",
+                status_text(
+                    EMOJI_ERROR,
+                    "Somente membros com a permissão Gerenciar Servidor podem apagar posts.",
+                ),
                 ephemeral=True,
             )
         if self.cog.pool is None:
             return await interaction.response.send_message(
-                "O Instagram está indisponível porque o banco de dados não conectou.",
+                status_text(
+                    EMOJI_WARNING,
+                    "O Instagram está indisponível porque o banco de dados não conectou.",
+                ),
                 ephemeral=True,
             )
         post = await self.cog.get_post(self.post_id)
         if post is None or post["guild_id"] != interaction.guild_id:
             return await interaction.response.send_message(
-                "Esta publicação não está disponível neste servidor.",
+                status_text(
+                    EMOJI_ERROR,
+                    "Esta publicação não está disponível neste servidor.",
+                ),
                 ephemeral=True,
             )
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -228,12 +277,18 @@ class DeletePostButton(discord.ui.Button):
             await interaction.message.delete()
         except discord.HTTPException:
             return await interaction.followup.send(
-                "Não consegui apagar a mensagem da publicação.", ephemeral=True
+                status_text(
+                    EMOJI_WARNING,
+                    "Não consegui apagar a mensagem da publicação.",
+                ),
+                ephemeral=True,
             )
         await self.cog.pool.execute(
             "DELETE FROM insta_posts WHERE post_id = $1", self.post_id
         )
-        await interaction.followup.send("Publicação apagada.", ephemeral=True)
+        await interaction.followup.send(
+            status_text(EMOJI_SUCCESS, "Publicação apagada."), ephemeral=True
+        )
 
 
 class CommentsView(ComponentsV2View):
@@ -289,7 +344,11 @@ class CommentsView(ComponentsV2View):
             return False
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Esta lista de comentários pertence a outra pessoa.", ephemeral=True
+                status_text(
+                    EMOJI_ERROR,
+                    "Esta lista de comentários pertence a outra pessoa.",
+                ),
+                ephemeral=True,
             )
             return False
         return True
@@ -333,11 +392,19 @@ class Insta(commands.Cog):
                     author_id BIGINT NOT NULL,
                     author_name TEXT NOT NULL,
                     author_avatar TEXT NOT NULL,
+                    author_username TEXT NOT NULL DEFAULT '',
                     caption TEXT NOT NULL DEFAULT '',
                     image_filename TEXT NOT NULL,
+                    media_type TEXT NOT NULL DEFAULT 'image',
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
                 """
+            )
+            await self.pool.execute(
+                "ALTER TABLE insta_posts ADD COLUMN IF NOT EXISTS author_username TEXT NOT NULL DEFAULT ''"
+            )
+            await self.pool.execute(
+                "ALTER TABLE insta_posts ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'image'"
             )
             await self.pool.execute(
                 """
@@ -364,7 +431,7 @@ class Insta(commands.Cog):
         except Exception as error:
             self.pool = None
             print(
-                "Não foi possível iniciar o banco do Instagram: "
+                f"{EMOJI_WARNING} Não foi possível iniciar o banco do Instagram: "
                 f"{type(error).__name__}: {error}"
             )
 
@@ -412,12 +479,18 @@ class Insta(commands.Cog):
             return None
         return menu
 
-    def is_image(self, attachment: discord.Attachment) -> bool:
+    def media_type(self, attachment: discord.Attachment) -> str | None:
         suffix = Path(attachment.filename).suffix.lower()
-        return (
-            suffix in ALLOWED_IMAGE_SUFFIXES
-            and (attachment.content_type is None or attachment.content_type.startswith("image/"))
-        )
+        content_type = attachment.content_type
+        if suffix in ALLOWED_IMAGE_SUFFIXES and (
+            content_type is None or content_type.startswith("image/")
+        ):
+            return "image"
+        if suffix in ALLOWED_VIDEO_SUFFIXES and (
+            content_type is None or content_type.startswith("video/")
+        ):
+            return "video"
+        return None
 
     def has_image_signature(self, suffix: str, data: bytes) -> bool:
         return (
@@ -430,8 +503,19 @@ class Insta(commands.Cog):
             suffix == ".gif" and data.startswith((b"GIF87a", b"GIF89a"))
         )
 
-    async def download_attachment(self, attachment: discord.Attachment, path: Path) -> None:
-        if attachment.size > MAX_IMAGE_BYTES:
+    def has_video_signature(self, suffix: str, data: bytes) -> bool:
+        if suffix == ".webm":
+            return data.startswith(b"\x1aE\xdf\xa3")
+        return (
+            suffix in {".mp4", ".mov", ".m4v"}
+            and len(data) >= 12
+            and data[4:8] == b"ftyp"
+        )
+
+    async def download_attachment(
+        self, attachment: discord.Attachment, path: Path, media_type: str
+    ) -> None:
+        if attachment.size > MAX_MEDIA_BYTES:
             raise ValueError("O arquivo ultrapassa o limite de 1 GB.")
         timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=120)
         received = 0
@@ -439,36 +523,71 @@ class Insta(commands.Cog):
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(attachment.url) as response:
                 response.raise_for_status()
-                with path.open("wb") as image_file:
+                with path.open("wb") as media_file:
                     async for chunk in response.content.iter_chunked(1024 * 1024):
                         received += len(chunk)
-                        if received > MAX_IMAGE_BYTES:
+                        if received > MAX_MEDIA_BYTES:
                             raise ValueError("O arquivo ultrapassa o limite de 1 GB.")
                         if len(header) < 12:
                             header.extend(chunk[: 12 - len(header)])
-                        image_file.write(chunk)
+                        media_file.write(chunk)
         if received == 0:
             raise ValueError("O arquivo enviado está vazio.")
-        if not self.has_image_signature(Path(attachment.filename).suffix.lower(), bytes(header)):
-            raise ValueError("O arquivo não contém uma imagem válida.")
+        suffix = Path(attachment.filename).suffix.lower()
+        valid_signature = (
+            self.has_image_signature(suffix, bytes(header))
+            if media_type == "image"
+            else self.has_video_signature(suffix, bytes(header))
+        )
+        if not valid_signature:
+            kind = "imagem" if media_type == "image" else "vídeo"
+            raise ValueError(f"O arquivo não contém um(a) {kind} válido(a).")
 
     def post_embed(
         self,
         guild: discord.Guild,
         author_name: str,
-        author_avatar: str,
+        author_id: int,
+        author_username: str,
         caption: str,
         image_filename: str,
+        media_type: str,
         likes: int,
     ) -> discord.Embed:
+        safe_author = discord.utils.escape_markdown(author_name)
+        safe_username = discord.utils.escape_markdown(author_username)
+        identity = f"**ID:** `{author_id}`\n**User:** `@{safe_username}`"
+        footer = f"Curtidas: {likes} · {guild.name}"
+        caption_limit = max(
+            0,
+            4000 - len(f"**{safe_author}**") - len(identity) - len(footer) - 64,
+        )
+        description = identity
+        if caption:
+            description += f"\n\n{caption[:caption_limit]}"
         embed = discord.Embed(
-            description=caption[:4000] or None,
+            description=description,
             color=discord.Color.blurple(),
         )
-        embed.set_author(name=author_name, icon_url=author_avatar)
-        embed.set_image(url=f"attachment://{image_filename}")
-        embed.set_footer(text=f"Curtidas: {likes} · {guild.name}")
+        embed.set_author(name=f"{safe_author} {EMOJI_INSTAGRAM}")
+        if media_type == "image":
+            embed.set_image(url=f"attachment://{image_filename}")
+        embed.set_footer(text=footer)
         return embed
+
+    @staticmethod
+    def post_layout(
+        embed: discord.Embed,
+        filename: str,
+        media_type: str,
+        *,
+        view: ComponentsV2View | None = None,
+    ) -> ComponentsV2View:
+        return components_v2(
+            embed,
+            view=view,
+            hero_url=f"attachment://{filename}" if media_type == "video" else None,
+        )
 
     async def reject_message(self, message: discord.Message, reason: str) -> None:
         try:
@@ -476,7 +595,10 @@ class Insta(commands.Cog):
         except discord.HTTPException:
             pass
         try:
-            await message.channel.send(reason, allowed_mentions=discord.AllowedMentions.none())
+            await message.channel.send(
+                status_text(EMOJI_ERROR, reason),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         except discord.HTTPException:
             pass
 
@@ -484,8 +606,12 @@ class Insta(commands.Cog):
     async def on_message(self, message: discord.Message) -> None:
         if message.guild is None or message.author.bot or not message.attachments:
             return
-        images = [attachment for attachment in message.attachments if self.is_image(attachment)]
-        if not images:
+        supported_media = [
+            (attachment, self.media_type(attachment))
+            for attachment in message.attachments
+        ]
+        media = [(attachment, kind) for attachment, kind in supported_media if kind]
+        if not media:
             return
 
         menu = self.menu_for(message.guild.id)
@@ -493,23 +619,46 @@ class Insta(commands.Cog):
             return
         if self.pool is None:
             await message.reply(
-                "O Instagram está indisponível porque o banco de dados não conectou.",
+                status_text(
+                    EMOJI_WARNING,
+                    "O Instagram está indisponível porque o banco de dados não conectou.",
+                ),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return
-        if len(message.attachments) != 1 or len(images) != 1:
-            await self.reject_message(message, "Envie apenas uma foto por publicação.")
+        if len(message.attachments) != 1 or len(media) != 1:
+            await self.reject_message(
+                message, "Envie apenas uma foto ou um vídeo por publicação."
+            )
             return
 
-        attachment = images[0]
-        if attachment.size > MAX_IMAGE_BYTES:
+        attachment, media_type = media[0]
+        if attachment.size > MAX_MEDIA_BYTES:
             await self.reject_message(message, "Não aceito arquivos acima de 1 GB.")
+            return
+        guild_upload_limit = getattr(message.guild, "filesize_limit", MAX_MEDIA_BYTES)
+        publish_limit = min(
+            MAX_MEDIA_BYTES,
+            MAX_DISCORD_REQUEST_BYTES,
+            guild_upload_limit,
+        )
+        if attachment.size > publish_limit:
+            limit_mb = publish_limit / (1024 ** 2)
+            await self.reject_message(
+                message,
+                f"O limite atual de envio do Discord para esta publicação é de aproximadamente "
+                f"{limit_mb:.0f} MB. O limite configurado pelo Instagram é 1 GB, mas o Discord "
+                "também precisa aceitar o upload.",
+            )
             return
         bot_member = message.guild.me
         if bot_member is None or not message.channel.permissions_for(bot_member).manage_messages:
             await message.reply(
-                "Preciso da permissão Gerenciar Mensagens neste canal para publicar e apagar a foto original.",
+                status_text(
+                    EMOJI_WARNING,
+                    "Preciso da permissão Gerenciar Mensagens neste canal para publicar e apagar o arquivo original.",
+                ),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -520,19 +669,21 @@ class Insta(commands.Cog):
         caption = message.content[:4000]
         try:
             with tempfile.TemporaryDirectory(prefix="hakari_insta_") as temp_dir:
-                image_path = Path(temp_dir) / safe_filename
-                await self.download_attachment(attachment, image_path)
+                media_path = Path(temp_dir) / safe_filename
+                await self.download_attachment(attachment, media_path, media_type)
                 embed = self.post_embed(
                     message.guild,
                     message.author.display_name,
-                    message.author.display_avatar.url,
+                    message.author.id,
+                    message.author.name,
                     caption,
                     safe_filename,
+                    media_type,
                     0,
                 )
                 published = await message.channel.send(
-                    view=components_v2(embed),
-                    file=discord.File(image_path, filename=safe_filename),
+                    view=self.post_layout(embed, safe_filename, media_type),
+                    file=discord.File(media_path, filename=safe_filename),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
         except ValueError as error:
@@ -540,14 +691,20 @@ class Insta(commands.Cog):
             return
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             await message.reply(
-                f"Não consegui salvar a foto: {type(error).__name__}.",
+                status_text(
+                    EMOJI_WARNING,
+                    f"Não consegui salvar o arquivo: {type(error).__name__}.",
+                ),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return
         except discord.HTTPException:
             await message.reply(
-                "O Discord não aceitou o tamanho deste arquivo para a publicação.",
+                status_text(
+                    EMOJI_WARNING,
+                    "O Discord não aceitou o tamanho deste arquivo para a publicação.",
+                ),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -558,9 +715,9 @@ class Insta(commands.Cog):
                 """
                 INSERT INTO insta_posts (
                     post_id, guild_id, channel_id, author_id, author_name,
-                    author_avatar, caption, image_filename
+                    author_avatar, author_username, caption, image_filename, media_type
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 """,
                 published.id,
                 message.guild.id,
@@ -568,8 +725,10 @@ class Insta(commands.Cog):
                 message.author.id,
                 message.author.display_name,
                 message.author.display_avatar.url,
+                message.author.name,
                 caption,
                 safe_filename,
+                media_type,
             )
         except Exception as error:
             try:
@@ -577,7 +736,10 @@ class Insta(commands.Cog):
             except discord.HTTPException:
                 pass
             await message.reply(
-                f"Não consegui registrar a publicação no banco ({type(error).__name__}); sua mensagem original foi mantida.",
+                status_text(
+                    EMOJI_WARNING,
+                    f"Não consegui registrar a publicação no banco ({type(error).__name__}); sua mensagem original foi mantida.",
+                ),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -586,7 +748,8 @@ class Insta(commands.Cog):
         view = InstaPostView(self, published.id)
         try:
             await published.edit(
-                embeds=[], view=components_v2(embed, view=view)
+                embeds=[],
+                view=self.post_layout(embed, safe_filename, media_type, view=view),
             )
         except discord.HTTPException:
             await self.pool.execute(
@@ -597,7 +760,10 @@ class Insta(commands.Cog):
             except discord.HTTPException:
                 pass
             await message.reply(
-                "Não consegui ativar os botões da publicação; a foto original foi mantida.",
+                status_text(
+                    EMOJI_WARNING,
+                    "Não consegui ativar os botões da publicação; o arquivo original foi mantido.",
+                ),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -608,7 +774,10 @@ class Insta(commands.Cog):
             await message.delete()
         except discord.HTTPException:
             await message.channel.send(
-                "A publicação foi criada, mas não consegui apagar a mensagem original.",
+                status_text(
+                    EMOJI_WARNING,
+                    "A publicação foi criada, mas não consegui apagar a mensagem original.",
+                ),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
 
