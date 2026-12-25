@@ -21,11 +21,12 @@ MAX_DISCORD_REQUEST_BYTES = 25 * 1024 ** 2
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 ALLOWED_VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm"}
 COMMENTS_PER_PAGE = 3
-LIKES_PER_PAGE = 25
+LIKERS_PER_PAGE = 20
 EMOJI_ERROR = "<:wrong:1586034930838667405>"
 EMOJI_SUCCESS = "<:correct:1586034874362626062>"
 EMOJI_WARNING = "<:Warning:1586035176444657734>"
 EMOJI_INSTAGRAM = "<:_instagram:1586035920287834284>"
+EMOJI_INFO = "<:info:1586047014997729445>"
 
 
 def status_text(emoji: str, message: str) -> str:
@@ -83,7 +84,7 @@ class InstaPostView(ComponentsV2View):
         self.post_id = post_id
         self.add_item(LikeButton(cog, post_id))
         self.add_item(CommentButton(cog, post_id))
-        self.add_item(CommentsButton(cog, post_id))
+        self.add_item(PostInfoButton(cog, post_id))
         self.add_item(DeletePostButton(cog, post_id))
 
 
@@ -195,14 +196,12 @@ class CommentButton(discord.ui.Button):
         )
 
 
-class CommentsButton(discord.ui.Button):
+class PostInfoButton(discord.ui.Button):
     def __init__(self, cog: "Insta", post_id: int):
         super().__init__(
             style=discord.ButtonStyle.secondary,
             custom_id=f"insta:comments:{post_id}",
-            emoji=discord.PartialEmoji.from_str(
-                "<:info:1586047014997729445>"
-            ),
+            emoji=discord.PartialEmoji.from_str(EMOJI_INFO),
         )
         self.cog = cog
         self.post_id = post_id
@@ -219,17 +218,12 @@ class CommentsButton(discord.ui.Button):
         post = await self.cog.get_post(self.post_id)
         if post is None or post["guild_id"] != interaction.guild_id:
             return await interaction.response.send_message(
-                status_text(
-                    EMOJI_ERROR,
-                    "Esta publicação não está disponível neste servidor.",
-                ),
+                status_text(EMOJI_ERROR, "Esta publicação não está disponível neste servidor."),
                 ephemeral=True,
             )
-        likes = await self.cog.get_likes(self.post_id)
+        liker_ids = await self.cog.get_likers(self.post_id)
         comments = await self.cog.get_comments(self.post_id)
-        view = CommentsView(
-            self.cog, self.post_id, interaction.user.id, likes, comments
-        )
+        view = PostInfoView(self.cog, interaction.user.id, liker_ids, comments)
         await interaction.response.send_message(
             view=components_v2(view.embed(), view=view),
             ephemeral=True,
@@ -293,52 +287,98 @@ class DeletePostButton(discord.ui.Button):
             status_text(EMOJI_SUCCESS, "Publicação apagada."), ephemeral=True
         )
 
-class CommentsView(ComponentsV2View):
+
+class PostInfoView(ComponentsV2View):
     def __init__(
         self,
         cog: "Insta",
-        post_id: int,
         owner_id: int,
+        liker_ids: list[int],
         comments: list[asyncpg.Record],
-        page: int = 0,
+        likes_page: int = 0,
+        comments_page: int = 0,
     ):
         super().__init__(timeout=300)
         self.cog = cog
-        self.post_id = post_id
         self.owner_id = owner_id
+        self.liker_ids = liker_ids
         self.comments = comments
-        self.page = page
-        self.previous_button = discord.ui.Button(
-            label="Anterior", style=discord.ButtonStyle.secondary, disabled=page <= 0
-        )
-        self.next_button = discord.ui.Button(
-            label="Próxima",
+        self.likes_page = likes_page
+        self.comments_page = comments_page
+
+        self.likes_previous_button = discord.ui.Button(
+            label="Curtidas ◀",
             style=discord.ButtonStyle.secondary,
-            disabled=(page + 1) * COMMENTS_PER_PAGE >= len(comments),
+            disabled=likes_page <= 0,
         )
-        self.previous_button.callback = self.previous
-        self.next_button.callback = self.next
-        self.add_item(self.previous_button)
-        self.add_item(self.next_button)
+        self.likes_next_button = discord.ui.Button(
+            label="Curtidas ▶",
+            style=discord.ButtonStyle.secondary,
+            disabled=(likes_page + 1) * LIKERS_PER_PAGE >= len(liker_ids),
+        )
+        self.comments_previous_button = discord.ui.Button(
+            label="Comentários ◀",
+            style=discord.ButtonStyle.secondary,
+            disabled=comments_page <= 0,
+        )
+        self.comments_next_button = discord.ui.Button(
+            label="Comentários ▶",
+            style=discord.ButtonStyle.secondary,
+            disabled=(comments_page + 1) * COMMENTS_PER_PAGE >= len(comments),
+        )
+        self.likes_previous_button.callback = self.previous_likes
+        self.likes_next_button.callback = self.next_likes
+        self.comments_previous_button.callback = self.previous_comments
+        self.comments_next_button.callback = self.next_comments
+        self.add_item(self.likes_previous_button)
+        self.add_item(self.likes_next_button)
+        self.add_item(self.comments_previous_button)
+        self.add_item(self.comments_next_button)
 
     def embed(self) -> discord.Embed:
-        start = self.page * COMMENTS_PER_PAGE
-        page_comments = self.comments[start : start + COMMENTS_PER_PAGE]
+        likes_start = self.likes_page * LIKERS_PER_PAGE
+        page_likers = self.liker_ids[likes_start : likes_start + LIKERS_PER_PAGE]
+        comments_start = self.comments_page * COMMENTS_PER_PAGE
+        page_comments = self.comments[
+            comments_start : comments_start + COMMENTS_PER_PAGE
+        ]
+
+        if page_likers:
+            likers = "\n".join(f"• <@{user_id}>" for user_id in page_likers)
+        else:
+            likers = "Ninguém curtiu este post ainda."
+
         if page_comments:
-            lines = [
-                f"**{comment['username']}**: {discord.utils.escape_markdown(comment['comment'])}"
+            comment_lines = [
+                f"**{discord.utils.escape_markdown(comment['username'])}**: "
+                f"{discord.utils.escape_markdown(comment['comment'])}"
                 for comment in page_comments
             ]
-            description = "\n\n".join(lines)
+            comments_text = "\n\n".join(comment_lines)
         else:
-            description = "Ainda não há comentários nesta publicação."
-        total_pages = max(1, (len(self.comments) + COMMENTS_PER_PAGE - 1) // COMMENTS_PER_PAGE)
+            comments_text = "Ainda não há comentários nesta publicação."
+
+        description = (
+            f"**Quem curtiu ({len(self.liker_ids)})**\n{likers}\n\n"
+            f"**Comentários ({len(self.comments)})**\n{comments_text}"
+        )
+        total_likes_pages = max(
+            1, (len(self.liker_ids) + LIKERS_PER_PAGE - 1) // LIKERS_PER_PAGE
+        )
+        total_comments_pages = max(
+            1, (len(self.comments) + COMMENTS_PER_PAGE - 1) // COMMENTS_PER_PAGE
+        )
         embed = discord.Embed(
-            title="Informações do post",
+            title="Informações da publicação",
             description=description,
             color=discord.Color.blurple(),
         )
-        embed.set_footer(text=f"Página {self.page + 1}/{total_pages} · {len(self.comments)} comentário(s)")
+        embed.set_footer(
+            text=(
+                f"Curtidas {self.likes_page + 1}/{total_likes_pages} · "
+                f"Comentários {self.comments_page + 1}/{total_comments_pages}"
+            )
+        )
         return embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -348,31 +388,55 @@ class CommentsView(ComponentsV2View):
             await interaction.response.send_message(
                 status_text(
                     EMOJI_ERROR,
-                    "Esta lista de comentários pertence a outra pessoa.",
+                    "Estas informações pertencem a outra pessoa.",
                 ),
                 ephemeral=True,
             )
             return False
         return True
 
-    async def previous(self, interaction: discord.Interaction) -> None:
-        self.page = max(0, self.page - 1)
-        view = self.refresh()
+    async def previous_likes(self, interaction: discord.Interaction) -> None:
+        self.likes_page = max(0, self.likes_page - 1)
         await interaction.response.edit_message(
-            embeds=[], view=components_v2(self.embed(), view=view)
+            embeds=[],
+            view=components_v2(self.embed(), view=self.refresh()),
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    async def next(self, interaction: discord.Interaction) -> None:
+    async def next_likes(self, interaction: discord.Interaction) -> None:
+        max_page = max(0, (len(self.liker_ids) - 1) // LIKERS_PER_PAGE)
+        self.likes_page = min(max_page, self.likes_page + 1)
+        await interaction.response.edit_message(
+            embeds=[],
+            view=components_v2(self.embed(), view=self.refresh()),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def previous_comments(self, interaction: discord.Interaction) -> None:
+        self.comments_page = max(0, self.comments_page - 1)
+        await interaction.response.edit_message(
+            embeds=[],
+            view=components_v2(self.embed(), view=self.refresh()),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def next_comments(self, interaction: discord.Interaction) -> None:
         max_page = max(0, (len(self.comments) - 1) // COMMENTS_PER_PAGE)
-        self.page = min(max_page, self.page + 1)
-        view = self.refresh()
+        self.comments_page = min(max_page, self.comments_page + 1)
         await interaction.response.edit_message(
-            embeds=[], view=components_v2(self.embed(), view=view)
+            embeds=[],
+            view=components_v2(self.embed(), view=self.refresh()),
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    def refresh(self) -> "CommentsView":
-        return CommentsView(
-            self.cog, self.post_id, self.owner_id, self.comments, self.page
+    def refresh(self) -> "PostInfoView":
+        return PostInfoView(
+            self.cog,
+            self.owner_id,
+            self.liker_ids,
+            self.comments,
+            self.likes_page,
+            self.comments_page,
         )
 
 
@@ -463,6 +527,13 @@ class Insta(commands.Cog):
             )
             or 0
         )
+
+    async def get_likers(self, post_id: int) -> list[int]:
+        rows = await self.pool.fetch(
+            "SELECT user_id FROM insta_likes WHERE post_id = $1 ORDER BY created_at ASC, user_id ASC",
+            post_id,
+        )
+        return [int(row["user_id"]) for row in rows]
 
     async def get_comments(self, post_id: int) -> list[asyncpg.Record]:
         return await self.pool.fetch(
@@ -558,12 +629,21 @@ class Insta(commands.Cog):
         safe_author = discord.utils.escape_markdown(author_name)
         safe_username = discord.utils.escape_markdown(author_username)
         identity = f"**ID:** `{author_id}`\n**User:** `@{safe_username}`"
+        instruction = (
+            f"Para ver as informações do post, incluindo a quantidade de comentários, "
+            f"clique no emoji {EMOJI_INFO} abaixo, nos botões."
+        )
         footer = f"Curtidas: {likes} · {guild.name}"
         caption_limit = max(
             0,
-            4000 - len(f"**{safe_author}**") - len(identity) - len(footer) - 64,
+            4000
+            - len(f"**{safe_author}**")
+            - len(identity)
+            - len(instruction)
+            - len(footer)
+            - 72,
         )
-        description = identity
+        description = f"{identity}\n\n{instruction}"
         if caption:
             description += f"\n\n{caption[:caption_limit]}"
         embed = discord.Embed(

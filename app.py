@@ -137,6 +137,18 @@ class HakariBot(commands.Bot):
         print(f"📁 Procurando Cogs em: {COGS_DIR}...", flush=True)
         print(f"📁 Pasta existe! Pasta: {COGS_DIR.is_dir()}", flush=True)
 
+        root_menu_file = BASE_DIR / "menu.py"
+        if root_menu_file.is_file():
+            print(
+                f"📄 menu.py encontrado: {root_menu_file}",
+                flush=True,
+            )
+        else:
+            print(
+                f"❌ menu.py não encontrado na raiz do projeto: {root_menu_file}",
+                flush=True,
+            )
+
         if not COGS_DIR.is_dir():
             print(
                 "❌ A pasta 'cogs' não foi encontrada!",
@@ -145,12 +157,15 @@ class HakariBot(commands.Bot):
             return
 
         cog_files = sorted(
-            file
-            for file in COGS_DIR.iterdir()
-            if file.is_file()
-            and file.suffix == ".py"
-            and not file.name.startswith("__")
-            and file.stem != "components_v2"
+            (
+                file
+                for file in COGS_DIR.iterdir()
+                if file.is_file()
+                and file.suffix == ".py"
+                and not file.name.startswith("__")
+                and file.stem != "components_v2"
+            ),
+            key=lambda file: (file.stem != "menu", file.name),
         )
 
         if not cog_files:
@@ -271,7 +286,20 @@ class HakariBot(commands.Bot):
                             f"{type(error).__name__}: {error}"
                         )
 
-                for extension_name in sorted(current_extensions & cog_files):
+                menu_dependents = {
+                    "cogs.admin",
+                    "cogs.tellonym",
+                    "cogs.utilidades",
+                }
+                extensions_to_reload = current_extensions & cog_files
+                reload_order = sorted(
+                    extensions_to_reload - menu_dependents - {"cogs.menu"}
+                )
+                if "cogs.menu" in extensions_to_reload:
+                    reload_order.append("cogs.menu")
+                reload_order.extend(sorted(extensions_to_reload & menu_dependents))
+
+                for extension_name in reload_order:
                     try:
                         await self.reload_extension(extension_name)
                         reloaded.append(extension_name)
@@ -281,7 +309,10 @@ class HakariBot(commands.Bot):
                             f"{type(error).__name__}: {error}"
                         )
 
-                for extension_name in sorted(cog_files - current_extensions):
+                for extension_name in sorted(
+                    cog_files - current_extensions,
+                    key=lambda name: (name != "cogs.menu", name),
+                ):
                     try:
                         await self.load_extension(extension_name)
                         loaded.append(extension_name)

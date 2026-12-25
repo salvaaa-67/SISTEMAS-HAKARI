@@ -1,0 +1,18 @@
+MODULES = {
+    "admin": "Moderação",
+    "afk": "AFK",
+    "boost": "Boost",
+    "tickets": "Sistema de tickets",
+    "musica": "Música",
+    "quotes": "Quotes",
+    "resenha": "Resenha",
+    "sohakari": "So Hakari",
+    "tomate": "Tomates",
+    "utilidades": "Utilidades",
+    "welcome": "Boas-vindas",
+    "insta": "Instagram",
+    "roblox": "Avatares Roblox",
+    "ia_audio": "IA em áudio",
+    "levels": "Sistema de XP e Níveis",
+    "verificar": "Verificação por bio",
+}
