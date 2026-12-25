@@ -20,7 +20,8 @@ MAX_MEDIA_BYTES = 1024 ** 3
 MAX_DISCORD_REQUEST_BYTES = 25 * 1024 ** 2
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 ALLOWED_VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm"}
-COMMENTS_PER_PAGE = 100
+COMMENTS_PER_PAGE = 3
+LIKES_PER_PAGE = 25
 EMOJI_ERROR = "<:wrong:1586034930838667405>"
 EMOJI_SUCCESS = "<:correct:1586034874362626062>"
 EMOJI_WARNING = "<:Warning:1586035176444657734>"
@@ -200,7 +201,7 @@ class CommentsButton(discord.ui.Button):
             style=discord.ButtonStyle.secondary,
             custom_id=f"insta:comments:{post_id}",
             emoji=discord.PartialEmoji.from_str(
-                "<:chat_icon_white:1555602208337432699>"
+                "<:info:1586047014997729445>"
             ),
         )
         self.cog = cog
@@ -224,10 +225,15 @@ class CommentsButton(discord.ui.Button):
                 ),
                 ephemeral=True,
             )
+        likes = await self.cog.get_likes(self.post_id)
         comments = await self.cog.get_comments(self.post_id)
-        view = CommentsView(self.cog, self.post_id, interaction.user.id, comments)
+        view = CommentsView(
+            self.cog, self.post_id, interaction.user.id, likes, comments
+        )
         await interaction.response.send_message(
-            view=components_v2(view.embed(), view=view), ephemeral=True
+            view=components_v2(view.embed(), view=view),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
 
@@ -287,7 +293,6 @@ class DeletePostButton(discord.ui.Button):
             status_text(EMOJI_SUCCESS, "Publicação apagada."), ephemeral=True
         )
 
-
 class CommentsView(ComponentsV2View):
     def __init__(
         self,
@@ -329,7 +334,7 @@ class CommentsView(ComponentsV2View):
             description = "Ainda não há comentários nesta publicação."
         total_pages = max(1, (len(self.comments) + COMMENTS_PER_PAGE - 1) // COMMENTS_PER_PAGE)
         embed = discord.Embed(
-            title="Comentários da publicação",
+            title="Informações do post",
             description=description,
             color=discord.Color.blurple(),
         )
