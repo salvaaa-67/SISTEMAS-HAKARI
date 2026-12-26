@@ -275,14 +275,46 @@ class Pinterest(commands.Cog):
             raise ValueError("Pinterest retornou uma resposta inválida.")
         return data
 
+    async def check_token_status(self) -> int | None:
+        access_token = pinterest_access_token()
+        timeout = aiohttp.ClientTimeout(total=10)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(
+                    "https://api.pinterest.com/v5/user_account",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json",
+                    },
+                ) as response:
+                    return response.status
+        except (aiohttp.ClientError, TimeoutError):
+            return None
+
     @staticmethod
-    def api_error_message(status: int) -> str:
+    def api_error_message(
+        status: int,
+        token_check_status: int | None = None,
+    ) -> str:
         if status == 401:
+            if token_check_status == 200:
+                return (
+                    "O token foi aceito pelo endpoint `/v5/user_account`, mas a "
+                    "busca de Pins retornou 401. Isso aponta para um problema "
+                    "específico do endpoint de busca beta ou da autorização do "
+                    "app. Confirme o acesso a `/search/partner/pins` no Pinterest."
+                )
+            if token_check_status == 401:
+                return (
+                    "O Pinterest também rejeitou o token em `/v5/user_account`. "
+                    "O valor carregado pelo bot não é o mesmo token ativo do "
+                    "debugger, ou chegou alterado à hospedagem. Copie novamente "
+                    "o access token completo para `PINTEREST_ACCESS_TOKEN` e reinicie."
+                )
             return (
-                "O Pinterest respondeu 401. No `PINTEREST_ACCESS_TOKEN`, use o "
-                "token de acesso completo (prefixo `pina`), sem `Bearer ` e sem "
-                "aspas. No Token Debugger, confira se o login está ativo e se o "
-                "ambiente do token é Production. Não envie o token no chat."
+                "O Pinterest respondeu 401 ao validar a busca. Confirme que "
+                "`PINTEREST_ACCESS_TOKEN` contém o access token completo verificado "
+                "no debugger. Não envie o token no chat."
             )
         if status == 403:
             return (
@@ -340,8 +372,13 @@ class Pinterest(commands.Cog):
         try:
             data = await self.search_page(query, country_code)
         except PinterestAPIError as error:
+            token_check_status = (
+                await self.check_token_status()
+                if error.status == 401
+                else None
+            )
             await interaction.followup.send(
-                self.api_error_message(error.status),
+                self.api_error_message(error.status, token_check_status),
                 ephemeral=True,
             )
             return
