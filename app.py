@@ -376,7 +376,6 @@ class HakariBot(commands.Bot):
             f"{sum(1 for _ in cog_files)} sistemas ativos agora",
             f"Feito em Python por {OWNER_HAKARI}",
             "Mais de 60 comandos sincronizados agora",
-            "FELIZ NATAL",
             "Hakari | Versão 2.10.24"
 
         ]
