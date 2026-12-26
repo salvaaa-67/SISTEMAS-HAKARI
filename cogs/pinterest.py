@@ -15,6 +15,13 @@ PINTEREST_COUNTRIES = {"AU", "CA", "GB", "IE", "NZ", "US"}
 PINTEREST_PAGE_SIZE = 50
 
 
+def pinterest_access_token() -> str:
+    token = os.getenv("PINTEREST_ACCESS_TOKEN", "").strip().strip("\"'").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    return token
+
+
 class PinterestAPIError(RuntimeError):
     def __init__(self, status: int) -> None:
         self.status = status
@@ -235,7 +242,7 @@ class Pinterest(commands.Cog):
         *,
         bookmark: str | None = None,
     ) -> dict[str, Any]:
-        access_token = os.getenv("PINTEREST_ACCESS_TOKEN", "").strip()
+        access_token = pinterest_access_token()
         if not access_token:
             raise RuntimeError("PINTEREST_ACCESS_TOKEN não configurado.")
 
@@ -272,8 +279,10 @@ class Pinterest(commands.Cog):
     def api_error_message(status: int) -> str:
         if status == 401:
             return (
-                "O token de acesso do Pinterest é inválido ou expirou. "
-                "Atualize `PINTEREST_ACCESS_TOKEN` na hospedagem do bot."
+                "O Pinterest respondeu 401. No `PINTEREST_ACCESS_TOKEN`, use o "
+                "token de acesso completo (prefixo `pina`), sem `Bearer ` e sem "
+                "aspas. No Token Debugger, confira se o login está ativo e se o "
+                "ambiente do token é Production. Não envie o token no chat."
             )
         if status == 403:
             return (
@@ -303,11 +312,18 @@ class Pinterest(commands.Cog):
             )
             return
 
-        access_token = os.getenv("PINTEREST_ACCESS_TOKEN", "").strip()
+        access_token = pinterest_access_token()
         if not access_token:
             await interaction.response.send_message(
                 "A busca está indisponível: configure `PINTEREST_ACCESS_TOKEN` "
                 "nas variáveis de ambiente do bot.",
+                ephemeral=True,
+            )
+            return
+        if access_token.lower().startswith("pinr"):
+            await interaction.response.send_message(
+                "`PINTEREST_ACCESS_TOKEN` recebeu um refresh token (`pinr`). "
+                "Configure o access token (`pina`) nessa variável.",
                 ephemeral=True,
             )
             return
