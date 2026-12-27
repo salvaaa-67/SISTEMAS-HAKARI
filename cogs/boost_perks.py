@@ -27,7 +27,14 @@ from .database import (
 )
 
 
-MANAGED_ROLE_PREFIXES = ("família de", "cargo de")
+MANAGED_ROLE_PREFIXES = (
+    "família de",
+    "familia de",
+    "cargo de",
+    "família -",
+    "familia -",
+    "cargo -",
+)
 ROLE_COLOR_MODELS = [
     "nvidia/nemotron-3.5-super-vl:free",
     "prime-intellect/intellect-4:free",
@@ -1295,7 +1302,12 @@ class Boost(commands.Cog):
 
         self.save_local_data()
 
-    async def repair_managed_roles(self, guild: discord.Guild) -> None:
+    async def repair_managed_roles(
+        self,
+        guild: discord.Guild,
+        *,
+        extra_role: discord.Role | None = None,
+    ) -> discord.Role | None:
         trigger_role_id = self.configured_role_id(guild, "repair_below_role")
         personal_lower_role_id = self.configured_role_id(guild, "role_position_lower")
         family_lower_role_id = self.configured_role_id(guild, "family_position_lower")
@@ -1311,100 +1323,136 @@ class Boost(commands.Cog):
             or family_lower_role is None
             or upper_role is None
         ):
-            print(
-                f"Não foi possível verificar cargos gerenciados em {guild.name}: "
-                "cargo de referência não encontrado."
+            raise ValueError(
+                "Não encontrei todos os cargos de referência para organizar os cargos."
             )
-            return
         if (
             personal_lower_role.position >= upper_role.position
             or family_lower_role.position >= upper_role.position
         ):
-            print(
-                f"Não foi possível mover cargos gerenciados em {guild.name}: "
-                "os cargos de limite estão em ordem inválida."
+            raise ValueError(
+                "Os cargos de posição inferior precisam ficar abaixo do limite superior."
             )
-            return
+        if (
+            trigger_role.position <= personal_lower_role.position
+            or trigger_role.position <= family_lower_role.position
+        ):
+            raise ValueError(
+                "O cargo de referência para reparo precisa ficar acima dos dois limites inferiores."
+            )
         if bot_member is None or bot_member.top_role <= upper_role:
-            print(
-                f"Não foi possível mover cargos gerenciados em {guild.name}: "
-                "o cargo do bot precisa estar acima do limite superior."
+            raise ValueError(
+                "Meu cargo precisa ficar acima do limite superior configurado."
             )
-            return
 
         family_role_ids = {
-            state["role_id"]
+            int(state["role_id"])
             for key, state in self.families.items()
-            if int(key.split(":")[0]) == guild.id
+            if int(key.split(":")[0]) == guild.id and state.get("role_id") is not None
         }
         personal_role_ids = {
-            role_id
+            int(role_id)
             for key, role_id in self.personal_roles.items()
-            if int(key.split(":")[0]) == guild.id
+            if int(key.split(":")[0]) == guild.id and role_id is not None
         }
-        managed_roles = sorted(
+        anchor_ids = {
+            trigger_role_id,
+            personal_lower_role_id,
+            family_lower_role_id,
+            upper_role_id,
+        }
+        extra_role_id = extra_role.id if extra_role is not None else None
+
+        def is_managed(role: discord.Role) -> bool:
+            if role.id in anchor_ids:
+                return False
+            if role.id == extra_role_id:
+                return True
+            if role.id in family_role_ids or role.id in personal_role_ids:
+                return True
+            return (
+                role.position < trigger_role.position
+                and role.name.casefold().startswith(MANAGED_ROLE_PREFIXES)
+            )
+
+        managed_role_ids = {role.id for role in guild.roles if is_managed(role)}
+        current_roles = {role.id: role for role in guild.roles}
+        roles_above_bot = [
+            current_roles[role_id]
+            for role_id in managed_role_ids
+            if role_id in current_roles and current_roles[role_id] >= bot_member.top_role
+        ]
+        if roles_above_bot:
+            names = ", ".join(role.name for role in roles_above_bot)
+            raise ValueError(
+                f"Não posso organizar estes cargos porque estão no nível do bot ou acima: {names}."
+            )
+        groups = sorted(
             (
-                role
-                for role in guild.roles
-                if role.id not in {
-                    trigger_role_id,
-                    personal_lower_role_id,
-                    family_lower_role_id,
-                    upper_role_id,
-                }
-                and (
-                    role.id in family_role_ids
-                    or role.id in personal_role_ids
-                    or role.name.casefold().startswith(MANAGED_ROLE_PREFIXES)
-                )
-                and role.position < trigger_role.position
+                (personal_lower_role_id, personal_lower_role.position, False),
+                (family_lower_role_id, family_lower_role.position, True),
             ),
-            key=lambda role: role.position,
-            reverse=True,
+            key=lambda item: (item[1], item[0]),
         )
 
-        for role in managed_roles:
-            if role >= bot_member.top_role:
-                print(
-                    f"Não foi possível mover o cargo {role.name!r} em {guild.name}: "
-                    "ele está acima ou no mesmo nível do bot."
+        for lower_role_id, _, is_family_group in groups:
+            lower_role = current_roles[lower_role_id]
+            group_roles = [
+                current_roles[role_id]
+                for role_id in managed_role_ids
+                if role_id in current_roles
+                and (
+                    role_id in family_role_ids
+                    or current_roles[role_id].name.casefold().startswith(
+                        ("família -", "familia -", "família de", "familia de")
+                    )
                 )
+                == is_family_group
+            ]
+            group_roles.sort(key=lambda role: (role.position, role.id))
+            if not group_roles:
                 continue
 
-            is_family_role = (
-                role.id in family_role_ids
-                or role.name.casefold().startswith(("família -", "familia -"))
-            )
-            lower_role_id = (
-                family_lower_role_id
-                if is_family_role
-                else personal_lower_role_id
-            )
-            lower_role = guild.get_role(lower_role_id)
-            if lower_role is None:
-                break
-            target_position = lower_role.position + 1
-            if role.position == target_position:
-                continue
+            positions = {
+                role: lower_role.position + offset
+                for offset, role in enumerate(group_roles, start=1)
+            }
+            if any(role.position != position for role, position in positions.items()):
+                updated_roles = await guild.edit_role_positions(
+                    positions=positions,
+                    reason="Organizando os cargos de família e pessoais do Boost",
+                )
+                current_roles = {role.id: role for role in updated_roles}
 
-            try:
-                await role.edit(
-                    position=target_position,
-                    reason="Corrigindo a posição de um cargo de booster",
-                )
-            except discord.Forbidden:
-                print(
-                    f"Sem permissão para mover o cargo {role.name!r} em {guild.name}."
-                )
-            except discord.HTTPException as error:
-                print(
-                    f"Falha ao mover o cargo {role.name!r} em {guild.name}: {error}"
-                )
+            updated_lower = current_roles[lower_role_id]
+            updated_trigger = current_roles[trigger_role_id]
+            updated_upper = current_roles[upper_role_id]
+            for offset, role in enumerate(group_roles, start=1):
+                updated_role = current_roles[role.id]
+                if not (
+                    updated_role.position == updated_lower.position + offset
+                    and updated_role.position < updated_trigger.position
+                    and updated_role.position < updated_upper.position
+                ):
+                    raise RuntimeError(
+                        f"O Discord não confirmou a posição do cargo {updated_role.name!r}."
+                    )
+
+        if extra_role_id is not None:
+            return current_roles.get(extra_role_id)
+        return None
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         for guild in self.bot.guilds:
-            await self.repair_managed_roles(guild)
+            try:
+                await self.repair_managed_roles(guild)
+            except (discord.Forbidden, discord.HTTPException, RuntimeError, ValueError) as error:
+                print(
+                    f"Não foi possível organizar cargos gerenciados em {guild.name}: "
+                    f"{type(error).__name__}: {error}",
+                    flush=True,
+                )
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role) -> None:
@@ -1569,11 +1617,13 @@ class Boost(commands.Cog):
             reason=f"Cargo de booster criado para {member}",
         )
         try:
-            await role.edit(
-                position=lower_role.position + 1,
-                reason="Posicionando o cargo de booster entre os cargos de referência",
+            updated_role = await self.repair_managed_roles(
+                guild,
+                extra_role=role,
             )
-            await self.repair_managed_roles(guild)
+            if updated_role is None:
+                raise RuntimeError("O Discord não retornou o cargo reposicionado.")
+            role = updated_role
         except Exception:
             await role.delete(reason="Não foi possível posicionar o cargo de booster")
             raise
