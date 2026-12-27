@@ -6,6 +6,7 @@ import re
 import struct
 import subprocess
 import tempfile
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -28,6 +29,7 @@ OPENROUTER_RETRYABLE_STATUS_CODES = frozenset(
 FISH_TTS_MODEL = "s2.1-pro-free"
 MAX_RESPONSE_WORDS = 130
 MAX_AUDIO_SECONDS = 59
+PREVIOUS_INPUT_TTL = 15 * 60
 FFMPEG_EXECUTABLE = imageio_ffmpeg.get_ffmpeg_exe()
 
 
@@ -45,6 +47,30 @@ class MentionAudio(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._request_semaphore = asyncio.Semaphore(2)
+        self._previous_inputs: dict[
+            tuple[int, int, int], tuple[float, str]
+        ] = {}
+
+    def _remember_input(
+        self,
+        guild_id: int,
+        channel_id: int,
+        user_id: int,
+        prompt: str,
+    ) -> str | None:
+        now = time.monotonic()
+        expired_keys = [
+            key
+            for key, (created_at, _) in self._previous_inputs.items()
+            if now - created_at > PREVIOUS_INPUT_TTL
+        ]
+        for key in expired_keys:
+            self._previous_inputs.pop(key, None)
+
+        key = (guild_id, channel_id, user_id)
+        previous = self._previous_inputs.get(key)
+        self._previous_inputs[key] = (now, prompt)
+        return previous[1] if previous is not None else None
 
     async def _request_json(
         self,
@@ -74,7 +100,16 @@ class MentionAudio(commands.Cog):
         session: aiohttp.ClientSession,
         openrouter_api_key: str,
         prompt: str,
+        previous_prompt: str | None = None,
     ) -> str:
+        user_content = prompt[:2000]
+        if previous_prompt:
+            user_content = (
+                "Input anterior desta pessoa (use somente se o assunto continuar):\n"
+                f"{previous_prompt[:2000]}\n\n"
+                "Input atual, que deve ser respondido agora:\n"
+                f"{prompt[:2000]}"
+            )
         messages = [
             {
                 "role": "system",
@@ -94,7 +129,16 @@ class MentionAudio(commands.Cog):
                     "Mantenha-a concisa para caber em um áudio de até 50 segundos."
                 ),
             },
-            {"role": "user", "content": prompt[:2000]},
+            {
+                "role": "system",
+                "content": (
+                    "Quando receber um input anterior e um input atual, compare os dois. "
+                    "Continue a conversa se tratarem claramente do mesmo assunto. "
+                    "Se forem assuntos diferentes, ignore o anterior e responda normalmente ao atual. "
+                    "Nunca responda de novo ao input anterior; responda sempre ao input atual."
+                ),
+            },
+            {"role": "user", "content": user_content},
         ]
         last_error: Exception | None = None
 
@@ -422,6 +466,13 @@ class MentionAudio(commands.Cog):
             )
             return
 
+        previous_prompt = self._remember_input(
+            message.guild.id,
+            message.channel.id,
+            message.author.id,
+            prompt,
+        )
+
         timeout = aiohttp.ClientTimeout(total=90, connect=10)
         try:
             async with message.channel.typing():
@@ -431,6 +482,7 @@ class MentionAudio(commands.Cog):
                             session,
                             openrouter_api_key,
                             prompt,
+                            previous_prompt,
                         )
                         audio_data = await self._generate_audio(
                             session,
