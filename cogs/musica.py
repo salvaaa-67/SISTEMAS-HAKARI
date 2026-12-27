@@ -999,6 +999,19 @@ class Music(commands.Cog):
             inline=True,
         )
         embed.add_field(name="Estado do Player", value=player_status, inline=True)
+        if state is not None and state.pcm_rms is not None:
+            pcm_status = (
+                f"RMS: {state.pcm_rms:.0f}/32768\n"
+                f"Pico: {state.pcm_peak or 0}/32768"
+            )
+        else:
+            pcm_status = "Aguardando amostras da faixa atual."
+        embed.add_field(name="Nível de áudio PCM", value=pcm_status, inline=True)
+        embed.add_field(
+            name="Volume do player",
+            value=f"{state.volume if state is not None else 100}%",
+            inline=True,
+        )
         embed.add_field(
             name="Canal de voz",
             value=voice.channel.mention if voice and voice.is_connected() else "Nenhum",
