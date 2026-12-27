@@ -229,10 +229,6 @@ class MentionAudio(commands.Cog):
         payload = {
             "text": text,
             "format": "mp3",
-            "prosody": {
-                "speed": 1.05,
-                "normalize_loudness": True,
-            },
             "reference_id": voice_id,
         }
 
