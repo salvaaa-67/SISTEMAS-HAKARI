@@ -2850,7 +2850,6 @@ class MenuView(ComponentsV2View):
             "security_flood_message_length": 1000,
             "security_flood_action": "mute",
             "cl_allowed_roles": [],
-            "cl_denied_roles": [],
         }
         value = self.menu.get_value(
             guild.id,

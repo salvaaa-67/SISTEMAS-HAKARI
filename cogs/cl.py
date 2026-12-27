@@ -112,15 +112,9 @@ class Cl(commands.Cog):
         allowed_ids = _role_ids(
             menu.get_value(message.guild.id, "cl_allowed_roles", [])
         )
-        denied_ids = _role_ids(
-            menu.get_value(message.guild.id, "cl_denied_roles", [])
-        )
         member_role_ids = {role.id for role in message.author.roles}
 
-        if member_role_ids & denied_ids:
-            await self._notify(message, "Um dos seus cargos não pode usar o comando `cl`.")
-            return
-        if allowed_ids and not member_role_ids & allowed_ids:
+        if not member_role_ids & allowed_ids:
             await self._notify(message, "Você não tem um cargo liberado para usar o comando `cl`.")
             return
 

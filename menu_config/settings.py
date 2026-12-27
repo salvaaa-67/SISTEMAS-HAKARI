@@ -12,7 +12,7 @@ SETTINGS = {
     "admin": {
         "label": "Moderação",
         "description": (
-            "Configure punições, armadilha, cargos de acesso ao comando cl e "
+            "Configure punições, armadilha, os cargos autorizados para usar cl e "
             "recursos da equipe."
         ),
         "items": {
@@ -39,7 +39,6 @@ SETTINGS = {
                 "number",
             ),
             "cl_allowed_roles": ("Cargos permitidos para usar cl", "roles"),
-            "cl_denied_roles": ("Cargos bloqueados de usar cl", "roles"),
         },
     },
     "boost": {
