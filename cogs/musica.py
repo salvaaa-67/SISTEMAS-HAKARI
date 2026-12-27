@@ -1012,6 +1012,30 @@ class Music(commands.Cog):
             value=f"{state.volume if state is not None else 100}%",
             inline=True,
         )
+        bot_member = interaction.guild.me
+        if voice is not None and voice.is_connected() and bot_member is not None:
+            voice_state = bot_member.voice
+            can_speak = voice.channel.permissions_for(bot_member).speak
+            voice_connection = getattr(voice, "_connection", None)
+            dave_ready = getattr(voice_connection, "can_encrypt", None)
+            dave_status = (
+                "pronta" if dave_ready is True
+                else "indisponÃ­vel" if dave_ready is False
+                else "nÃ£o informado"
+            )
+            voice_output_status = (
+                f"PermissÃ£o Falar: {'sim' if can_speak else 'nÃ£o'}\n"
+                f"Mudo pelo servidor: {'sim' if voice_state and voice_state.mute else 'nÃ£o'}\n"
+                f"Suprimido no palco: {'sim' if voice_state and voice_state.suppress else 'nÃ£o'}\n"
+                f"Criptografia de voz (DAVE): {dave_status}"
+            )
+        else:
+            voice_output_status = "Sem conexÃ£o de voz ativa."
+        embed.add_field(
+            name="PermissÃ£o e estado de voz",
+            value=voice_output_status,
+            inline=False,
+        )
         embed.add_field(
             name="Canal de voz",
             value=voice.channel.mention if voice and voice.is_connected() else "Nenhum",
