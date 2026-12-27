@@ -257,9 +257,79 @@ class AntiRaid(commands.Cog):
         trusted_ids = menu.get_value(guild_id, "anti_raid_trusted_users", [])
         if not isinstance(trusted_ids, list):
             return False
-        return user_id in {
-            int(trusted_id) for trusted_id in trusted_ids
-        }
+        for trusted_id in trusted_ids:
+            try:
+                if int(trusted_id) == user_id:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    async def guild_update_entry_for_change(
+        self,
+        guild: discord.Guild,
+        before: discord.Guild,
+        after: discord.Guild,
+    ) -> discord.AuditLogEntry | None:
+        previous = _guild_metadata(before)
+        current = _guild_metadata(after)
+        changed_fields = (
+            ("name", previous[0], current[0], False),
+            ("description", previous[1], current[1], False),
+            ("icon", previous[2], current[2], True),
+            ("banner", previous[3], current[3], True),
+        )
+
+        def matches(field: str, value: Any, expected: Any, is_asset: bool) -> bool:
+            if not is_asset:
+                return value == expected
+            if value is None:
+                return expected is None
+            value_url = str(value.url) if hasattr(value, "url") else str(value)
+            expected_url = str(expected) if expected is not None else None
+            if expected_url is None:
+                return False
+            return value_url.split("?", 1)[0] == expected_url.split("?", 1)[0]
+
+        cutoff = discord.utils.utcnow() - timedelta(seconds=AUDIT_LOG_MAX_AGE)
+        for attempt in range(6):
+            try:
+                async for entry in guild.audit_logs(
+                    limit=30,
+                    action=discord.AuditLogAction.guild_update,
+                ):
+                    if (
+                        entry.created_at < cutoff
+                        or getattr(entry.target, "id", None) != guild.id
+                    ):
+                        continue
+                    changes = getattr(entry, "changes", None)
+                    entry_before = getattr(changes, "before", None)
+                    entry_after = getattr(changes, "after", None)
+                    if entry_before is None or entry_after is None:
+                        continue
+                    for field, old_value, new_value, is_asset in changed_fields:
+                        if old_value == new_value:
+                            continue
+                        if not hasattr(entry_after, field):
+                            continue
+                        if not matches(field, getattr(entry_after, field), new_value, is_asset):
+                            continue
+                        if hasattr(entry_before, field) and not matches(
+                            field, getattr(entry_before, field), old_value, is_asset
+                        ):
+                            continue
+                        return entry
+            except (discord.Forbidden, discord.HTTPException) as error:
+                print(
+                    f"[ANTI-RAID] Não foi possível consultar o Audit Log "
+                    f"da alteraçãoo do servidor {guild.id}: {error}",
+                    flush=True,
+                )
+                return None
+            if attempt < 5:
+                await asyncio.sleep(0.5)
+        return None
 
     async def synchronize_channel_backups(
         self, guild: discord.Guild, deleted_channel_id: int | None = None

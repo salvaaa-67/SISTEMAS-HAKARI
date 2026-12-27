@@ -1180,7 +1180,7 @@ class SettingSelect(discord.ui.Select):
                     if kind == "toggle"
                     else "Selecione uma ou mais opções para aplicar."
                     if kind == "roles"
-                    else "Adicione pessoas que podem alterar o servidor sem intervenção do anti-raid."
+                    else "As alterações dessas pessoas são aceitas pelo anti-raid e atualizam o backup do servidor."
                     if kind == "users"
                     else "Selecione o item que será usado por este módulo."
                     if kind in {"role", "channel", "category"}
@@ -1253,6 +1253,20 @@ class RoleSettingSelect(discord.ui.RoleSelect):
         )
 
 
+def _normalize_trusted_user_ids(value: object) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    normalized: list[int] = []
+    for user_id in value:
+        try:
+            parsed_id = int(user_id)
+        except (TypeError, ValueError):
+            continue
+        if parsed_id > 0 and parsed_id not in normalized:
+            normalized.append(parsed_id)
+    return normalized
+
+
 class AntiRaidTrustedUserSelect(discord.ui.UserSelect):
     def __init__(self):
         super().__init__(
@@ -1264,11 +1278,11 @@ class AntiRaidTrustedUserSelect(discord.ui.UserSelect):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: MenuView = self.view
-        current = view.menu.get_value(
-            interaction.guild_id, "anti_raid_trusted_users", []
+        current_ids = _normalize_trusted_user_ids(
+            view.menu.get_value(
+                interaction.guild_id, "anti_raid_trusted_users", []
+            )
         )
-        current = current if isinstance(current, list) else []
-        current_ids = list(dict.fromkeys(int(user_id) for user_id in current))
         new_ids = [user.id for user in self.values]
         trusted_ids = list(dict.fromkeys([*current_ids, *new_ids]))
         if len(trusted_ids) > 25:
@@ -1322,10 +1336,11 @@ class AntiRaidTrustedUserRemoveSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: MenuView = self.view
         removed_ids = {int(user_id) for user_id in self.values}
-        trusted_ids = view.menu.get_value(
-            interaction.guild_id, "anti_raid_trusted_users", []
+        trusted_ids = _normalize_trusted_user_ids(
+            view.menu.get_value(
+                interaction.guild_id, "anti_raid_trusted_users", []
+            )
         )
-        trusted_ids = trusted_ids if isinstance(trusted_ids, list) else []
         await interaction.response.defer()
         try:
             await view.menu.set_value(
@@ -2932,9 +2947,9 @@ class MenuView(ComponentsV2View):
                 + (listed_ids[:700] or "nenhum")
             )
         elif kind == "users":
-            trusted_ids = value if isinstance(value, list) else []
+            trusted_ids = _normalize_trusted_user_ids(value)
             display = (
-                ", ".join(f"<@{int(user_id)}>" for user_id in trusted_ids)
+                ", ".join(f"<@{user_id}>" for user_id in trusted_ids)
                 or "Nenhuma pessoa autorizada"
             )
         elif kind == "ticket_name":
@@ -3033,13 +3048,10 @@ class MenuView(ComponentsV2View):
             elif kind == "trusted_bot_ids":
                 self.add_item(TrustedBotIdsButton())
             elif kind == "users":
-                trusted_ids = self.menu.get_value(
-                    self.guild_id, "anti_raid_trusted_users", []
-                )
-                trusted_ids = (
-                    list(dict.fromkeys(int(user_id) for user_id in trusted_ids))
-                    if isinstance(trusted_ids, list)
-                    else []
+                trusted_ids = _normalize_trusted_user_ids(
+                    self.menu.get_value(
+                        self.guild_id, "anti_raid_trusted_users", []
+                    )
                 )
                 if trusted_ids:
                     self.add_item(
