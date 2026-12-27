@@ -14,7 +14,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .database import Pool, create_pool
+from .database import DatabaseUnavailable, Pool, create_pool
 
 
 CHANNEL_CREATE_THRESHOLD = 5
@@ -183,51 +183,54 @@ class AntiRaid(commands.Cog):
 
     async def cog_load(self) -> None:
         self.pool = await create_pool()
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_anti_raid_guilds (
-                guild_id BIGINT PRIMARY KEY,
-                enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                activated_by BIGINT NOT NULL,
-                activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                server_name TEXT,
-                server_description TEXT,
-                server_icon_url TEXT,
-                server_banner_url TEXT,
-                server_icon_data BYTEA,
-                server_banner_data BYTEA
+        try:
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_anti_raid_guilds (
+                    guild_id BIGINT PRIMARY KEY,
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    activated_by BIGINT NOT NULL,
+                    activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    server_name TEXT,
+                    server_description TEXT,
+                    server_icon_url TEXT,
+                    server_banner_url TEXT,
+                    server_icon_data BYTEA,
+                    server_banner_data BYTEA
+                )
+                """
             )
-            """
-        )
-        await self.pool.execute(
-            """
-            ALTER TABLE hakari_anti_raid_guilds
-                ADD COLUMN IF NOT EXISTS server_name TEXT,
-                ADD COLUMN IF NOT EXISTS server_description TEXT,
-                ADD COLUMN IF NOT EXISTS server_icon_url TEXT,
-                ADD COLUMN IF NOT EXISTS server_banner_url TEXT,
-                ADD COLUMN IF NOT EXISTS server_icon_data BYTEA,
-                ADD COLUMN IF NOT EXISTS server_banner_data BYTEA
-            """
-        )
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_anti_raid_channel_backups (
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                snapshot JSONB NOT NULL,
-                PRIMARY KEY (guild_id, channel_id)
+            await self.pool.execute(
+                """
+                ALTER TABLE hakari_anti_raid_guilds
+                    ADD COLUMN IF NOT EXISTS server_name TEXT,
+                    ADD COLUMN IF NOT EXISTS server_description TEXT,
+                    ADD COLUMN IF NOT EXISTS server_icon_url TEXT,
+                    ADD COLUMN IF NOT EXISTS server_banner_url TEXT,
+                    ADD COLUMN IF NOT EXISTS server_icon_data BYTEA,
+                    ADD COLUMN IF NOT EXISTS server_banner_data BYTEA
+                """
             )
-            """
-        )
-        rows = await self.pool.fetch(
-            "SELECT guild_id, activated_at FROM hakari_anti_raid_guilds "
-            "WHERE enabled = TRUE"
-        )
-        for row in rows:
-            guild_id = int(row["guild_id"])
-            self.enabled_guilds.add(guild_id)
-            self.enabled_since[guild_id] = row["activated_at"]
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_anti_raid_channel_backups (
+                    guild_id BIGINT NOT NULL,
+                    channel_id BIGINT NOT NULL,
+                    snapshot JSONB NOT NULL,
+                    PRIMARY KEY (guild_id, channel_id)
+                )
+                """
+            )
+            rows = await self.pool.fetch(
+                "SELECT guild_id, activated_at FROM hakari_anti_raid_guilds "
+                "WHERE enabled = TRUE"
+            )
+            for row in rows:
+                guild_id = int(row["guild_id"])
+                self.enabled_guilds.add(guild_id)
+                self.enabled_since[guild_id] = row["activated_at"]
+        except DatabaseUnavailable:
+            print("[ANTI-RAID] PostgreSQL indisponível durante a inicialização.", flush=True)
 
     def bot_permissions_missing(self, guild: discord.Guild) -> list[str]:
         bot_member = guild.me

@@ -24,7 +24,14 @@ from spotipy.oauth2 import SpotifyOAuth
 
 import keep_alive
 from .components_v2 import ComponentsV2View, components_v2
-from .database import Pool, create_pool
+from .database import (
+    DATABASE_UNAVAILABLE_MESSAGE,
+    DatabaseUnavailable,
+    Pool,
+    create_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 
 
 SPOTIFY_SCOPES = (
@@ -89,6 +96,7 @@ _token_fernet: Fernet | None = None
 _token_loop: asyncio.AbstractEventLoop | None = None
 _token_loop_thread_id: int | None = None
 _token_store_error: str | None = None
+_token_store_database_unavailable = False
 
 
 def _spotify_configuration() -> tuple[str, str, str] | None:
@@ -136,6 +144,7 @@ async def _store_refresh_token(user_id: int, refresh_token: str) -> None:
             encrypted_token,
         )
     except (
+        DatabaseUnavailable,
         asyncpg.PostgresError,
         asyncpg.InterfaceError,
         OSError,
@@ -183,6 +192,7 @@ async def _delete_refresh_token(user_id: int) -> None:
             user_id,
         )
     except (
+        DatabaseUnavailable,
         asyncpg.PostgresError,
         asyncpg.InterfaceError,
         OSError,
@@ -195,7 +205,7 @@ async def _delete_refresh_token(user_id: int) -> None:
 
 async def _initialize_token_store() -> None:
     global _token_pool, _token_fernet, _token_loop, _token_loop_thread_id
-    global _token_store_error
+    global _token_store_error, _token_store_database_unavailable
 
     encryption_key = os.getenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", "").strip()
     if not encryption_key:
@@ -264,6 +274,7 @@ async def _initialize_token_store() -> None:
             _token_caches[user_id] = cache_handler
             _oauth_by_user[user_id] = oauth
     _token_store_error = None
+    _token_store_database_unavailable = False
 
 
 def _new_authorization(user_id: int) -> str:
@@ -490,6 +501,8 @@ def handle_spotify_callback() -> Response:
             f"[SPOTIFY] Não foi possível persistir o token OAuth: {error}",
             flush=True,
         )
+        if is_database_unavailable(error):
+            return _callback_response(DATABASE_UNAVAILABLE_MESSAGE, 503)
         return _callback_response(
             "O login foi autorizado, mas não foi possível salvar a conexão com segurança. "
             "Avise o administrador do bot e tente novamente mais tarde.",
@@ -754,6 +767,9 @@ class Spotify(commands.Cog):
         self, interaction: discord.Interaction
     ) -> spotipy.Spotify | None:
         if _token_store_error:
+            if _token_store_database_unavailable:
+                await respond_database_unavailable(interaction)
+                return None
             await self.send_embed(
                 interaction,
                 _spotify_embed(
@@ -783,6 +799,9 @@ class Spotify(commands.Cog):
         self, interaction: discord.Interaction, error: TokenPersistenceError
     ) -> None:
         print(f"[SPOTIFY] Erro no armazenamento de tokens: {error}", flush=True)
+        if is_database_unavailable(error):
+            await respond_database_unavailable(interaction)
+            return
         await self.send_embed(
             interaction,
             _spotify_embed(
@@ -1075,6 +1094,9 @@ class Spotify(commands.Cog):
     )
     async def spotify_status(self, interaction: discord.Interaction) -> None:
         if _token_store_error:
+            if _token_store_database_unavailable:
+                await respond_database_unavailable(interaction)
+                return
             await self.send_embed(
                 interaction,
                 _spotify_embed(
@@ -1140,9 +1162,11 @@ class Spotify(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     global _token_store_error
+    global _token_store_database_unavailable
     try:
         await _initialize_token_store()
     except (
+        DatabaseUnavailable,
         TokenPersistenceError,
         RuntimeError,
         ValueError,
@@ -1152,6 +1176,7 @@ async def setup(bot: commands.Bot) -> None:
         TimeoutError,
     ) as error:
         _token_store_error = f"{type(error).__name__}: {error}"
+        _token_store_database_unavailable = is_database_unavailable(error)
         print(
             "[SPOTIFY] Persistência desativada; verifique DATABASE_URL, "
             f"SPOTIFY_TOKEN_ENCRYPTION_KEY e as credenciais Spotify: {error}",

@@ -13,7 +13,12 @@ from .components_v2 import (
     components_v2,
     hot_reload_interaction_check,
 )
-from .database import create_pool
+from .database import (
+    DatabaseUnavailable,
+    create_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 
 
 MAX_MEDIA_BYTES = 1024 ** 3
@@ -494,6 +499,11 @@ class Insta(commands.Cog):
                 )
                 """
             )
+        except DatabaseUnavailable as error:
+            print(
+                f"{EMOJI_WARNING} PostgreSQL indisponível durante a inicialização do Instagram: "
+                f"{type(error).__name__}: {error}"
+            )
         except Exception as error:
             self.pool = None
             print(
@@ -505,7 +515,11 @@ class Insta(commands.Cog):
     async def on_ready(self) -> None:
         if self.pool is None or self.views_registered:
             return
-        rows = await self.pool.fetch("SELECT post_id FROM insta_posts")
+        try:
+            rows = await self.pool.fetch("SELECT post_id FROM insta_posts")
+        except DatabaseUnavailable:
+            print("[INSTAGRAM] PostgreSQL indisponível ao registrar publicações.", flush=True)
+            return
         for row in rows:
             self.bot.add_view(
                 InstaPostView(self, row["post_id"]),
@@ -808,6 +822,8 @@ class Insta(commands.Cog):
                 await published.delete()
             except discord.HTTPException:
                 pass
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(message.channel)
             await message.reply(
                 status_text(
                     EMOJI_WARNING,

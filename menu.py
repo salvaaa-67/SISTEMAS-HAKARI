@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import math
 import os
@@ -37,7 +38,12 @@ from cogs.components_v2 import (
     HotReloadAwareView,
     components_v2,
 )
-from cogs.database import create_pool
+from cogs.database import (
+    DatabaseUnavailable,
+    create_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 from cogs.quotes import (
     DEFAULT_QUOTE_STYLE,
     FONT_URLS,
@@ -2666,6 +2672,8 @@ class ConfirmDeveloperActionButton(discord.ui.Button):
             )
         except Exception as error:
             view.executing = False
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.followup.send(
                 f"A ação falhou: {type(error).__name__}: {error}", ephemeral=True
             )
@@ -4506,6 +4514,9 @@ class Menu(commands.Cog):
             )
 
     async def save(self) -> None:
+        if self.pool is None:
+            raise DatabaseUnavailable()
+
         def _write_file():
             CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
             temporary_path = CONFIG_PATH.with_suffix(".tmp")
@@ -4514,28 +4525,20 @@ class Menu(commands.Cog):
             )
             temporary_path.replace(CONFIG_PATH)
 
+        await self.pool.executemany(
+            """
+            INSERT INTO hakari_guild_config (guild_id, config)
+            VALUES ($1, $2::jsonb)
+            ON CONFLICT (guild_id) DO UPDATE SET
+                config = EXCLUDED.config,
+                updated_at = NOW()
+            """,
+            [
+                (int(guild_id), json.dumps(value))
+                for guild_id, value in self.config.items()
+            ],
+        )
         await asyncio.to_thread(_write_file)
-
-        if self.pool is not None:
-            try:
-                await self.pool.executemany(
-                    """
-                    INSERT INTO hakari_guild_config (guild_id, config)
-                    VALUES ($1, $2::jsonb)
-                    ON CONFLICT (guild_id) DO UPDATE SET
-                        config = EXCLUDED.config,
-                        updated_at = NOW()
-                    """,
-                    [
-                        (int(guild_id), json.dumps(value))
-                        for guild_id, value in self.config.items()
-                    ],
-                )
-            except Exception as error:
-                print(
-                    "Não foi possível salvar as configurações no SQL: "
-                    f"{type(error).__name__}: {error}"
-                )
 
     async def cog_unload(self) -> None:
         self.pool = None
@@ -4655,14 +4658,32 @@ class Menu(commands.Cog):
         return available_voices
 
     async def set_values(self, guild_id: int, values: dict) -> None:
-        guild_config = self.config.setdefault(str(guild_id), {})
+        guild_key = str(guild_id)
+        previous = copy.deepcopy(self.config.get(guild_key))
+        guild_config = self.config.setdefault(guild_key, {})
         guild_config.setdefault("settings", {}).update(values)
-        await self.save()
+        try:
+            await self.save()
+        except Exception:
+            if previous is None:
+                self.config.pop(guild_key, None)
+            else:
+                self.config[guild_key] = previous
+            raise
 
     async def set_value(self, guild_id: int, key: str, value) -> None:
-        guild_config = self.config.setdefault(str(guild_id), {})
+        guild_key = str(guild_id)
+        previous = copy.deepcopy(self.config.get(guild_key))
+        guild_config = self.config.setdefault(guild_key, {})
         guild_config.setdefault("settings", {})[key] = value
-        await self.save()
+        try:
+            await self.save()
+        except Exception:
+            if previous is None:
+                self.config.pop(guild_key, None)
+            else:
+                self.config[guild_key] = previous
+            raise
 
     def welcome_asset_path(self, guild_id: int, asset_key: str, filename: str) -> Path:
         suffix = Path(filename).suffix.lower()
@@ -4697,27 +4718,22 @@ class Menu(commands.Cog):
         if not valid_image:
             raise ValueError("O conteúdo do arquivo não corresponde a uma imagem suportada.")
 
-        if self.pool is not None:
-            await self.pool.execute(
-                """
-                INSERT INTO hakari_welcome_assets (guild_id, asset_key, filename, data)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (guild_id, asset_key) DO UPDATE SET
-                    filename = EXCLUDED.filename,
-                    data = EXCLUDED.data,
-                    updated_at = NOW()
-                """,
-                guild_id,
-                asset_key,
-                Path(attachment.filename).name,
-                data,
-            )
-        else:
-            asset_path = self.welcome_asset_path(
-                guild_id, asset_key, attachment.filename
-            )
-            asset_path.parent.mkdir(parents=True, exist_ok=True)
-            asset_path.write_bytes(data)
+        if self.pool is None:
+            raise DatabaseUnavailable()
+        await self.pool.execute(
+            """
+            INSERT INTO hakari_welcome_assets (guild_id, asset_key, filename, data)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (guild_id, asset_key) DO UPDATE SET
+                filename = EXCLUDED.filename,
+                data = EXCLUDED.data,
+                updated_at = NOW()
+            """,
+            guild_id,
+            asset_key,
+            Path(attachment.filename).name,
+            data,
+        )
 
         await self.set_value(
             guild_id, f"{asset_key}_filename", Path(attachment.filename).name
@@ -4756,9 +4772,18 @@ class Menu(commands.Cog):
         return self.config.get(str(guild_id), {}).get("menu_users", [])
 
     async def set_access(self, guild_id: int, users: set[int]) -> None:
-        guild_config = self.config.setdefault(str(guild_id), {})
+        guild_key = str(guild_id)
+        previous = copy.deepcopy(self.config.get(guild_key))
+        guild_config = self.config.setdefault(guild_key, {})
         guild_config["menu_users"] = sorted(users - {DEVELOPER_ID})
-        await self.save()
+        try:
+            await self.save()
+        except Exception:
+            if previous is None:
+                self.config.pop(guild_key, None)
+            else:
+                self.config[guild_key] = previous
+            raise
 
     def can_access(self, user_id: int, guild_id: int) -> bool:
         guild = self.bot.get_guild(guild_id)
@@ -5079,9 +5104,10 @@ class Menu(commands.Cog):
                 "de boas-vindas desse servidor foram apagadas."
             )
         if action == "reset":
-            if self.pool is not None:
-                await self.pool.execute("DELETE FROM hakari_guild_config")
-                await self.pool.execute("DELETE FROM hakari_welcome_assets")
+            if self.pool is None:
+                raise DatabaseUnavailable()
+            await self.pool.execute("DELETE FROM hakari_guild_config")
+            await self.pool.execute("DELETE FROM hakari_welcome_assets")
             self.config.clear()
             shutil.rmtree(WELCOME_ASSETS_DIR, ignore_errors=True)
             await self.save()
@@ -5117,17 +5143,18 @@ class Menu(commands.Cog):
         raise ValueError("Ação restrita desconhecida.")
 
     async def reset_guild_config(self, guild_id: int) -> None:
-        if self.pool is not None:
-            async with self.pool.acquire() as connection:
-                async with connection.transaction():
-                    await connection.execute(
-                        "DELETE FROM hakari_guild_config WHERE guild_id = $1",
-                        guild_id,
-                    )
-                    await connection.execute(
-                        "DELETE FROM hakari_welcome_assets WHERE guild_id = $1",
-                        guild_id,
-                    )
+        if self.pool is None:
+            raise DatabaseUnavailable()
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "DELETE FROM hakari_guild_config WHERE guild_id = $1",
+                    guild_id,
+                )
+                await connection.execute(
+                    "DELETE FROM hakari_welcome_assets WHERE guild_id = $1",
+                    guild_id,
+                )
 
         self.config.pop(str(guild_id), None)
         for asset_key in (

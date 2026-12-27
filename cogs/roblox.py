@@ -6,7 +6,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from .components_v2 import ComponentsV2View, components_v2
-from .database import create_pool
+from .database import (
+    DatabaseUnavailable,
+    create_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 
 ROBLOX_ICON = "<:s_roblox:1586035923924029614>"
 ROBLOX_USERS_API = "https://users.roblox.com/v1/usernames/users"
@@ -107,6 +112,11 @@ class Roblox(commands.Cog):
                 )
                 """
             )
+        except DatabaseUnavailable as error:
+            print(
+                "PostgreSQL indisponível durante a inicialização do Roblox: "
+                f"{type(error).__name__}: {error}"
+            )
         except Exception as error:
             self.pool = None
             print(
@@ -118,7 +128,11 @@ class Roblox(commands.Cog):
     async def on_ready(self) -> None:
         if self.pool is None or self.views_registered:
             return
-        rows = await self.pool.fetch("SELECT post_id FROM roblox_avatar_posts")
+        try:
+            rows = await self.pool.fetch("SELECT post_id FROM roblox_avatar_posts")
+        except DatabaseUnavailable:
+            print("[ROBLOX] PostgreSQL indisponível ao registrar publicações.")
+            return
         for row in rows:
             self.bot.add_view(
                 RobloxAvatarView(self, row["post_id"]),
@@ -302,6 +316,8 @@ class Roblox(commands.Cog):
                 await post_message.delete()
             except discord.HTTPException:
                 pass
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.followup.send(
                 f"Não consegui registrar a publicação ({type(error).__name__}).",
                 ephemeral=True,

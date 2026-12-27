@@ -9,7 +9,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .database import Pool, create_pool
+from .database import (
+    DatabaseUnavailable,
+    Pool,
+    create_pool,
+    respond_database_unavailable,
+)
 
 
 BRASILIA_TIMEZONE = timezone(timedelta(hours=-3), "America/Sao_Paulo")
@@ -175,26 +180,29 @@ class Reminders(commands.Cog):
 
     async def cog_load(self) -> None:
         self.pool = await create_pool()
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_reminders (
-                id BIGSERIAL PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                guild_id BIGINT,
-                channel_id BIGINT NOT NULL,
-                reminder TEXT NOT NULL,
-                remind_at TIMESTAMPTZ NOT NULL,
-                time_specified BOOLEAN NOT NULL DEFAULT TRUE,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        try:
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_reminders (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    guild_id BIGINT,
+                    channel_id BIGINT NOT NULL,
+                    reminder TEXT NOT NULL,
+                    remind_at TIMESTAMPTZ NOT NULL,
+                    time_specified BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
             )
-            """
-        )
-        await self.pool.execute(
-            """
-            CREATE INDEX IF NOT EXISTS hakari_reminders_due_idx
-            ON hakari_reminders (remind_at)
-            """
-        )
+            await self.pool.execute(
+                """
+                CREATE INDEX IF NOT EXISTS hakari_reminders_due_idx
+                ON hakari_reminders (remind_at)
+                """
+            )
+        except DatabaseUnavailable:
+            print("[LEMBRETES] PostgreSQL indisponível durante a inicialização.", flush=True)
         self.dispatch_due_reminders.start()
 
     async def cog_unload(self) -> None:
@@ -258,6 +266,7 @@ class Reminders(commands.Cog):
                 time_specified,
             )
         except (
+            DatabaseUnavailable,
             asyncpg.PostgresError,
             asyncpg.InterfaceError,
             OSError,
@@ -268,6 +277,8 @@ class Reminders(commands.Cog):
                 f"(user={interaction.user.id}): {type(error).__name__}: {error}",
                 flush=True,
             )
+            if isinstance(error, DatabaseUnavailable):
+                return await respond_database_unavailable(interaction)
             return await interaction.followup.send(
                 "Não consegui salvar o lembrete. Tente novamente.",
                 ephemeral=True,
@@ -297,6 +308,7 @@ class Reminders(commands.Cog):
                 datetime.now(timezone.utc),
             )
         except (
+            DatabaseUnavailable,
             asyncpg.PostgresError,
             asyncpg.InterfaceError,
             OSError,
@@ -318,6 +330,7 @@ class Reminders(commands.Cog):
                     reminder["id"],
                 )
             except (
+                DatabaseUnavailable,
                 asyncpg.PostgresError,
                 asyncpg.InterfaceError,
                 OSError,

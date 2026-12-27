@@ -9,7 +9,7 @@ from .components_v2 import (
     ComponentsV2View,
     hot_reload_interaction_check,
 )
-from .database import Pool, create_pool
+from .database import DatabaseUnavailable, Pool, create_pool
 
 log = logging.getLogger(__name__)
 
@@ -157,44 +157,47 @@ class Relationship(commands.Cog):
 
     async def cog_load(self) -> None:
         self.pool = await create_pool()
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_marriages (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                partner_id BIGINT NOT NULL,
-                married_at BIGINT NOT NULL,
-                points INTEGER NOT NULL DEFAULT 25,
-                last_decay_at BIGINT NOT NULL
+        try:
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_marriages (
+                    guild_id BIGINT NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    partner_id BIGINT NOT NULL,
+                    married_at BIGINT NOT NULL,
+                    points INTEGER NOT NULL DEFAULT 25,
+                    last_decay_at BIGINT NOT NULL
+                        DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT),
+                    recovery_until BIGINT,
+                    recovery_used BOOLEAN NOT NULL DEFAULT FALSE,
+                    PRIMARY KEY (guild_id, user_id),
+                    UNIQUE (guild_id, partner_id)
+                )
+                """
+            )
+            await self.pool.execute(
+                """
+                ALTER TABLE hakari_marriages
+                ADD COLUMN IF NOT EXISTS points INTEGER NOT NULL DEFAULT 25,
+                ADD COLUMN IF NOT EXISTS last_decay_at BIGINT NOT NULL
                     DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT),
-                recovery_until BIGINT,
-                recovery_used BOOLEAN NOT NULL DEFAULT FALSE,
-                PRIMARY KEY (guild_id, user_id),
-                UNIQUE (guild_id, partner_id)
+                ADD COLUMN IF NOT EXISTS recovery_until BIGINT,
+                ADD COLUMN IF NOT EXISTS recovery_used BOOLEAN NOT NULL DEFAULT FALSE
+                """
             )
-            """
-        )
-        await self.pool.execute(
-            """
-            ALTER TABLE hakari_marriages
-            ADD COLUMN IF NOT EXISTS points INTEGER NOT NULL DEFAULT 25,
-            ADD COLUMN IF NOT EXISTS last_decay_at BIGINT NOT NULL
-                DEFAULT (EXTRACT(EPOCH FROM NOW())::BIGINT),
-            ADD COLUMN IF NOT EXISTS recovery_until BIGINT,
-            ADD COLUMN IF NOT EXISTS recovery_used BOOLEAN NOT NULL DEFAULT FALSE
-            """
-        )
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS relationship_action_cooldowns (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                action TEXT NOT NULL,
-                cooldown_until BIGINT NOT NULL,
-                PRIMARY KEY (guild_id, user_id, action)
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS relationship_action_cooldowns (
+                    guild_id BIGINT NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    action TEXT NOT NULL,
+                    cooldown_until BIGINT NOT NULL,
+                    PRIMARY KEY (guild_id, user_id, action)
+                )
+                """
             )
-            """
-        )
+        except DatabaseUnavailable:
+            log.exception("PostgreSQL indisponível ao carregar relacionamento.")
 
     async def _accept_marriage(
         self,

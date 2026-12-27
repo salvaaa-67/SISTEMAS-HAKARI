@@ -19,7 +19,12 @@ from .components_v2 import (
     HotReloadAwareView,
     components_v2,
 )
-from .database import create_pool
+from .database import (
+    DatabaseUnavailable,
+    create_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 
 
 MANAGED_ROLE_PREFIXES = ("família de", "cargo de")
@@ -729,6 +734,8 @@ class FamilyCallUserSelect(discord.ui.UserSelect):
                 f"{type(error).__name__}: {error}",
                 flush=True,
             )
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             if isinstance(error, discord.Forbidden):
                 message = "Não tenho permissão para alterar o acesso da call."
             elif isinstance(error, discord.HTTPException):
@@ -902,6 +909,12 @@ class Boost(commands.Cog):
             await self.migrate_local_data()
             await self.load_database_data()
             await self.load_role_icons()
+        except DatabaseUnavailable as error:
+            print(
+                "PostgreSQL indisponível ao inicializar o cog boost: "
+                f"{type(error).__name__}: {error}",
+                flush=True,
+            )
         except Exception as error:
             self.pool = None
             print(
@@ -1886,8 +1899,13 @@ class Boost(commands.Cog):
             await self.store_role_icon(
                 message.guild.id, message.author.id, role.id, message.content.strip()
             )
-        except Exception:
+        except Exception as error:
             self.pending_icon_edits.pop(key, None)
+            if is_database_unavailable(error):
+                return await self.send_icon_feedback(
+                    pending,
+                    "O banco de dados do bot está inativo, digitado incorretamente ou simplesmente falhou. Informe ao desenvolvedor",
+                )
             return await self.send_icon_feedback(
                 pending,
                 "<:wrong:1554659471223947324> O ícone foi aplicado, mas não consegui registrá-lo no NeonDB; "
@@ -2173,6 +2191,8 @@ class Boost(commands.Cog):
                         f"{owner_id} em {guild_id}: {type(error).__name__}: {error}",
                         flush=True,
                     )
+                    if is_database_unavailable(error):
+                        return await respond_database_unavailable(interaction)
                     return await interaction.response.send_message(
                         "<:wrong:1554659471223947324> O cargo foi preparado, mas não consegui salvar os dados da família.",
                         ephemeral=True,
@@ -2279,6 +2299,8 @@ class Boost(commands.Cog):
                         f"{type(error).__name__}: {error}",
                         flush=True,
                     )
+                    if is_database_unavailable(error):
+                        return await respond_database_unavailable(interaction)
                     return await interaction.followup.send(
                         "<:wrong:1554659471223947324> A call não pôde ser registrada no banco de dados.",
                         ephemeral=True,
@@ -2417,6 +2439,8 @@ class Boost(commands.Cog):
                         f"{channel.id}: {type(error).__name__}: {error}",
                         flush=True,
                     )
+                    if is_database_unavailable(error):
+                        return await respond_database_unavailable(interaction)
                     return await interaction.followup.send(
                         "<:wrong:1554659471223947324> Não consegui salvar as configurações; as alterações foram revertidas.",
                         ephemeral=True,
@@ -2665,6 +2689,8 @@ class Boost(commands.Cog):
                     f"{key}: {type(error).__name__}: {error}",
                     flush=True,
                 )
+                if is_database_unavailable(error):
+                    return await respond_database_unavailable(ctx)
                 return await ctx.send(
                     "<:wrong:1554659471223947324> Não consegui salvar os dados da família."
                 )
@@ -2680,6 +2706,8 @@ class Boost(commands.Cog):
                     f"{type(error).__name__}: {error}",
                     flush=True,
                 )
+                if is_database_unavailable(error):
+                    return await respond_database_unavailable(ctx)
                 return await ctx.send(
                     "<:wrong:1554659471223947324> Encontrei seu cargo de família, mas não consegui registrá-lo no banco de dados."
                 )
@@ -2746,6 +2774,8 @@ class Boost(commands.Cog):
                 f"{type(error).__name__}: {error}",
                 flush=True,
             )
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.followup.send(
                 "<:wrong:1554659471223947324> Não consegui salvar a configuração da call.",
                 ephemeral=True,
@@ -2792,7 +2822,9 @@ class Boost(commands.Cog):
                 self.personal_roles[key] = role.id
                 try:
                     await self.save()
-                except Exception:
+                except Exception as error:
+                    if is_database_unavailable(error):
+                        return await respond_database_unavailable(ctx)
                     return await ctx.send(
                         "<:wrong:1554659471223947324> Encontrei seu cargo personalizado, mas não consegui registrá-lo no meu banco de dados."
                     )
@@ -2816,12 +2848,14 @@ class Boost(commands.Cog):
             self.personal_roles[key] = role.id
             try:
                 await self.save()
-            except Exception:
+            except Exception as error:
                 self.personal_roles.pop(key, None)
                 try:
                     await role.delete(reason="Falha ao registrar cargo pessoal no NeonDB")
                 except discord.HTTPException:
                     pass
+                if is_database_unavailable(error):
+                    return await respond_database_unavailable(ctx)
                 return await ctx.send(
                     "<:wrong:1554659471223947324> Não consegui salvar seu cargo no NeonDB; o cargo criado foi removido."
                 )

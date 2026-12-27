@@ -8,7 +8,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from .components_v2 import ComponentsV2View, components_v2
-from .database import create_pool
+from .database import (
+    DATABASE_UNAVAILABLE_MESSAGE,
+    DatabaseUnavailable,
+    create_pool,
+    is_database_unavailable,
+)
 
 MAX_XP = 160000
 
@@ -62,6 +67,11 @@ class Levels(commands.Cog):
                     PRIMARY KEY (guild_id, user_id)
                 )
                 '''
+            )
+        except DatabaseUnavailable as error:
+            print(
+                "PostgreSQL indisponível durante a inicialização do sistema de XP: "
+                f"{type(error).__name__}: {error}"
             )
         except Exception as error:
             self.pool = None
@@ -153,6 +163,8 @@ class Levels(commands.Cog):
 
         except Exception as error:
             print(f"Erro ao adicionar XP para {user_id}: {error}")
+            if is_database_unavailable(error):
+                await message.channel.send(DATABASE_UNAVAILABLE_MESSAGE)
 
     @app_commands.command(name="rank", description="Veja o seu nível ou o de outro membro")
     async def rank(self, interaction: discord.Interaction, membro: discord.Member = None):

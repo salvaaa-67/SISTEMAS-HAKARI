@@ -4,6 +4,8 @@ from collections.abc import Iterable
 
 import discord
 
+from .database import is_database_unavailable, respond_database_unavailable
+
 HOT_RELOAD_MESSAGE = (
     "Estou recarregando meus cogs via Hot-Reload. "
     "Espere de 3 a 5 minutos para rodar este comando novamente."
@@ -26,10 +28,31 @@ class HotReloadAwareView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await hot_reload_interaction_check(interaction)
 
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item,
+    ) -> None:
+        if is_database_unavailable(error):
+            await respond_database_unavailable(interaction)
+            return
+        await super().on_error(interaction, error, item)
+
 
 class HotReloadAwareModal(discord.ui.Modal):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await hot_reload_interaction_check(interaction)
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+    ) -> None:
+        if is_database_unavailable(error):
+            await respond_database_unavailable(interaction)
+            return
+        await super().on_error(interaction, error)
 
 
 class ComponentsV2View(discord.ui.LayoutView):
@@ -40,6 +63,17 @@ class ComponentsV2View(discord.ui.LayoutView):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await hot_reload_interaction_check(interaction)
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item,
+    ) -> None:
+        if is_database_unavailable(error):
+            await respond_database_unavailable(interaction)
+            return
+        await super().on_error(interaction, error, item)
 
     def add_item(self, item: discord.ui.Item) -> ComponentsV2View:
         if isinstance(

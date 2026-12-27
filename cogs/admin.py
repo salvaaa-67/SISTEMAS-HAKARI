@@ -17,7 +17,13 @@ from .components_v2 import (
     hot_reload_interaction_check,
     hot_reload_interaction_check,
 )
-from .database import Pool, create_pool
+from .database import (
+    DatabaseUnavailable,
+    Pool,
+    create_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 
 from .menu import (
     DEVELOPER_ID,
@@ -526,6 +532,8 @@ class BoostAssignmentDetailsView(BoostAssignmentView):
                 f"Falha ao registrar associação Boost: {type(error).__name__}: {error}",
                 flush=True,
             )
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.response.send_message(
                 "Não consegui salvar a associação no NeonDB. Consulte os logs do bot.",
                 ephemeral=True,
@@ -555,50 +563,53 @@ class Admin(commands.Cog):
 
     async def cog_load(self) -> None:
         self.pool = await create_pool()
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_moderation_warnings (
-                id BIGSERIAL PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                member_id BIGINT NOT NULL,
-                moderator_id BIGINT NOT NULL,
-                reason TEXT NOT NULL,
-                created_at BIGINT NOT NULL
+        try:
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_moderation_warnings (
+                    id BIGSERIAL PRIMARY KEY,
+                    guild_id BIGINT NOT NULL,
+                    member_id BIGINT NOT NULL,
+                    moderator_id BIGINT NOT NULL,
+                    reason TEXT NOT NULL,
+                    created_at BIGINT NOT NULL
+                )
+                """
             )
-            """
-        )
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_ban_history (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                ban_count INTEGER NOT NULL DEFAULT 0,
-                last_banned_at BIGINT NOT NULL,
-                unban_at BIGINT,
-                PRIMARY KEY (guild_id, user_id)
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_ban_history (
+                    guild_id BIGINT NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    ban_count INTEGER NOT NULL DEFAULT 0,
+                    last_banned_at BIGINT NOT NULL,
+                    unban_at BIGINT,
+                    PRIMARY KEY (guild_id, user_id)
+                )
+                """
             )
-            """
-        )
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_staff_absences (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                reason TEXT NOT NULL,
-                expires_at BIGINT NOT NULL,
-                ended_at BIGINT,
-                PRIMARY KEY (guild_id, user_id)
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_staff_absences (
+                    guild_id BIGINT NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    reason TEXT NOT NULL,
+                    expires_at BIGINT NOT NULL,
+                    ended_at BIGINT,
+                    PRIMARY KEY (guild_id, user_id)
+                )
+                """
             )
-            """
-        )
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_autorole_config (
-                guild_id BIGINT PRIMARY KEY,
-                role_id BIGINT NOT NULL
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_autorole_config (
+                    guild_id BIGINT PRIMARY KEY,
+                    role_id BIGINT NOT NULL
+                )
+                """
             )
-            """
-        )
+        except DatabaseUnavailable:
+            log.exception("PostgreSQL indisponível ao carregar o cog admin.")
         self.bot.add_view(StaffAbsencePanelView(self))
 
     async def cog_unload(self) -> None:
@@ -657,8 +668,10 @@ class Admin(commands.Cog):
                 guild.id,
                 cargo.id,
             )
-        except Exception:
+        except Exception as error:
             log.exception("Não foi possível salvar o autorole do servidor %s.", guild.id)
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.response.send_message(
                 "Não consegui salvar a configuração do autorole. Consulte os logs do bot.",
                 ephemeral=True,
@@ -690,11 +703,13 @@ class Admin(commands.Cog):
                 "DELETE FROM hakari_autorole_config WHERE guild_id = $1",
                 interaction.guild.id,
             )
-        except Exception:
+        except Exception as error:
             log.exception(
                 "Não foi possível desativar o autorole do servidor %s.",
                 interaction.guild.id,
             )
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.response.send_message(
                 "Não consegui desativar o autorole. Consulte os logs do bot.",
                 ephemeral=True,
@@ -718,12 +733,17 @@ class Admin(commands.Cog):
                 "SELECT role_id FROM hakari_autorole_config WHERE guild_id = $1",
                 member.guild.id,
             )
-        except Exception:
+        except Exception as error:
             log.exception(
                 "Não foi possível consultar autorole (guild=%s, member=%s).",
                 member.guild.id,
                 member.id,
             )
+            if is_database_unavailable(error):
+                try:
+                    await respond_database_unavailable(member)
+                except discord.HTTPException:
+                    pass
             return
         if role_id is None:
             return

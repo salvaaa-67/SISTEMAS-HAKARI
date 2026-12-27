@@ -13,7 +13,11 @@ from discord.ext import commands, tasks
 
 from keep_alive import keep_alive
 from cogs.components_v2 import HOT_RELOAD_MESSAGE
-from cogs.database import close_pool
+from cogs.database import (
+    close_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 
 
 # ============================================================
@@ -73,6 +77,14 @@ class HotReloadCommandTree(app_commands.CommandTree):
             return False
         return True
 
+    async def on_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        if is_database_unavailable(error):
+            await respond_database_unavailable(interaction)
+            return
+        await super().on_error(interaction, error)
+
 
 class HakariBot(commands.Bot):
     def __init__(self) -> None:
@@ -111,6 +123,14 @@ class HakariBot(commands.Bot):
                 await context.send(HOT_RELOAD_MESSAGE)
             return
         await super().process_commands(message)
+
+    async def on_command_error(
+        self, ctx: commands.Context, error: commands.CommandError
+    ) -> None:
+        if is_database_unavailable(error):
+            await respond_database_unavailable(ctx)
+            return
+        await super().on_command_error(ctx, error)
 
     async def close(self) -> None:
         try:

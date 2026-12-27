@@ -18,7 +18,13 @@ from .components_v2 import (
     components_v2,
     hot_reload_interaction_check,
 )
-from .database import Pool, create_pool
+from .database import (
+    DatabaseUnavailable,
+    Pool,
+    create_pool,
+    is_database_unavailable,
+    respond_database_unavailable,
+)
 
 
 DEFAULT_TICKET_CONFIG = {
@@ -312,6 +318,8 @@ class TicketOpenModal(HotReloadAwareModal):
                 f"user={interaction.user.id}): {type(error).__name__}: {error}",
                 flush=True,
             )
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.followup.send(
                 f"Não consegui abrir seu ticket: {error}", ephemeral=True
             )
@@ -524,6 +532,8 @@ class TicketActionsSelect(discord.ui.Select):
                     interaction.channel, ticket, interaction.user
                 )
             except (discord.Forbidden, discord.HTTPException, RuntimeError) as error:
+                if is_database_unavailable(error):
+                    return await respond_database_unavailable(interaction)
                 return await interaction.followup.send(
                     f"Não consegui fechar o ticket: {error}", ephemeral=True
                 )
@@ -618,6 +628,8 @@ class InactivityWarningView(ComponentsV2View):
                 interaction.channel, ticket, interaction.user
             )
         except (discord.Forbidden, discord.HTTPException, RuntimeError) as error:
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.followup.send(
                 f"Não consegui fechar o ticket: {error}", ephemeral=True
             )
@@ -705,44 +717,47 @@ class Ticket(commands.Cog):
 
     async def cog_load(self) -> None:
         self.pool = await create_pool()
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_tickets (
-                channel_id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                opener_id BIGINT NOT NULL,
-                ticket_type TEXT NOT NULL,
-                ticket_number INTEGER,
-                status TEXT NOT NULL DEFAULT 'open',
-                claimed_by BIGINT,
-                opened_at BIGINT NOT NULL,
-                closed_at BIGINT,
-                last_activity_at BIGINT NOT NULL,
-                inactivity_warned INTEGER NOT NULL DEFAULT 0
+        try:
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_tickets (
+                    channel_id BIGINT PRIMARY KEY,
+                    guild_id BIGINT NOT NULL,
+                    opener_id BIGINT NOT NULL,
+                    ticket_type TEXT NOT NULL,
+                    ticket_number INTEGER,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    claimed_by BIGINT,
+                    opened_at BIGINT NOT NULL,
+                    closed_at BIGINT,
+                    last_activity_at BIGINT NOT NULL,
+                    inactivity_warned INTEGER NOT NULL DEFAULT 0
+                )
+                """
             )
-            """
-        )
-        await self.pool.execute(
-            "ALTER TABLE hakari_tickets ADD COLUMN IF NOT EXISTS ticket_number INTEGER"
-        )
-        await self.pool.execute(
-            """
-            CREATE TABLE IF NOT EXISTS hakari_ticket_counters (
-                guild_id BIGINT PRIMARY KEY,
-                last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 9999)
+            await self.pool.execute(
+                "ALTER TABLE hakari_tickets ADD COLUMN IF NOT EXISTS ticket_number INTEGER"
             )
-            """
-        )
-        await self.pool.execute(
-            """
-            INSERT INTO hakari_ticket_counters (guild_id, last_number)
-            SELECT guild_id, LEAST(COUNT(*), 9999)::INTEGER
-            FROM hakari_tickets
-            GROUP BY guild_id
-            HAVING COUNT(*) > 0
-            ON CONFLICT (guild_id) DO NOTHING
-            """
-        )
+            await self.pool.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hakari_ticket_counters (
+                    guild_id BIGINT PRIMARY KEY,
+                    last_number INTEGER NOT NULL CHECK (last_number BETWEEN 1 AND 9999)
+                )
+                """
+            )
+            await self.pool.execute(
+                """
+                INSERT INTO hakari_ticket_counters (guild_id, last_number)
+                SELECT guild_id, LEAST(COUNT(*), 9999)::INTEGER
+                FROM hakari_tickets
+                GROUP BY guild_id
+                HAVING COUNT(*) > 0
+                ON CONFLICT (guild_id) DO NOTHING
+                """
+            )
+        except DatabaseUnavailable:
+            print("[TICKETS] PostgreSQL indisponível durante a inicialização.", flush=True)
         self.bot.add_view(TicketPanelView(self, ticket_config_defaults()))
         self.bot.add_view(TicketPanelSelectRouterView(self))
         self.bot.add_view(TicketPanelButtonRouterView(self))
@@ -800,6 +815,8 @@ class Ticket(commands.Cog):
                 f"user={interaction.user.id}): {type(error).__name__}: {error}",
                 flush=True,
             )
+            if is_database_unavailable(error):
+                return await respond_database_unavailable(interaction)
             return await interaction.followup.send(
                 f"Não consegui abrir seu ticket: {error}", ephemeral=True
             )
