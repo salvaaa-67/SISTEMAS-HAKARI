@@ -1,6 +1,5 @@
 discord.py[voice]==2.7.1
-# discord.py 2.7.1 does not use davey 0.2's transition API; 0.2 leaves DAVE unready.
-davey==0.1.5
+davey==0.1.7
 https://github.com/yt-dlp/yt-dlp/archive/master.tar.gz
 imageio-ffmpeg
 python-dotenv
