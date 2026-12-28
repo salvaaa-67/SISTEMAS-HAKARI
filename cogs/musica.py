@@ -521,6 +521,29 @@ class Music(commands.Cog):
         state.queue.insert(0, track)
         state.worker = asyncio.create_task(self._play_queue(guild, state))
 
+    async def _wait_for_dave_session(
+        self, voice: discord.VoiceClient, timeout: float = 10.0
+    ) -> None:
+        connection = getattr(voice, "_connection", None)
+        protocol_version = getattr(connection, "dave_protocol_version", 0)
+        if protocol_version <= 0:
+            return
+
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not getattr(connection, "can_encrypt", False):
+            if not voice.is_connected():
+                raise RuntimeError(
+                    "A conexÃ£o de voz caiu durante a negociaÃ§Ã£o DAVE."
+                )
+            if asyncio.get_running_loop().time() >= deadline:
+                session = getattr(connection, "dave_session", None)
+                session_ready = bool(getattr(session, "ready", False))
+                raise RuntimeError(
+                    "A sessÃ£o DAVE do Discord nÃ£o ficou pronta "
+                    f"(protocolo={protocol_version}, sessÃ£o_pronta={session_ready})."
+                )
+            await asyncio.sleep(0.1)
+
     async def _play_queue(self, guild: discord.Guild, state: MusicState) -> None:
         while state.queue:
             voice = guild.voice_client
@@ -546,6 +569,8 @@ class Music(commands.Cog):
                 )
                 if generation != state.generation:
                     continue
+
+                await self._wait_for_dave_session(voice)
 
                 ffmpeg_options = FFMPEG_OPTIONS.copy()
                 header_lines = "".join(
@@ -1018,16 +1043,24 @@ class Music(commands.Cog):
             can_speak = voice.channel.permissions_for(bot_member).speak
             voice_connection = getattr(voice, "_connection", None)
             dave_ready = getattr(voice_connection, "can_encrypt", None)
-            dave_status = (
-                "pronta" if dave_ready is True
-                else "indisponÃ­vel" if dave_ready is False
-                else "nÃ£o informado"
+            dave_protocol = getattr(voice_connection, "dave_protocol_version", 0)
+            dave_max_protocol = getattr(
+                voice_connection, "max_dave_protocol_version", 0
             )
+            dave_session = getattr(voice_connection, "dave_session", None)
+            dave_session_ready = bool(getattr(dave_session, "ready", False))
+            if dave_ready is None:
+                dave_status = "unavailable"
+            else:
+                dave_status = (
+                    f"protocol={dave_protocol}/{dave_max_protocol}, "
+                    f"session_ready={dave_session_ready}, can_encrypt={dave_ready}"
+                )
             voice_output_status = (
                 f"PermissÃ£o Falar: {'sim' if can_speak else 'nÃ£o'}\n"
                 f"Mudo pelo servidor: {'sim' if voice_state and voice_state.mute else 'nÃ£o'}\n"
                 f"Suprimido no palco: {'sim' if voice_state and voice_state.suppress else 'nÃ£o'}\n"
-                f"Criptografia de voz (DAVE): {dave_status}"
+                f"DAVE: {dave_status}"
             )
         else:
             voice_output_status = "Sem conexÃ£o de voz ativa."

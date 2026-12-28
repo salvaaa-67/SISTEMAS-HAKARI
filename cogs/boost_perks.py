@@ -1127,6 +1127,8 @@ class Boost(commands.Cog):
                         "schema": response_schema,
                     },
                 },
+                "provider": {"require_parameters": True},
+                "plugins": [{"id": "response-healing"}],
                 "reasoning": {"effort": "low"},
                 "include_reasoning": False,
                 "temperature": 0,
@@ -1150,10 +1152,46 @@ class Boost(commands.Cog):
                     data = await response.json()
 
             try:
-                content = data["choices"][0]["message"]["content"]
-                result = json.loads(content)
+                choice = data["choices"][0]
+                message = choice["message"]
+                content = message.get("content")
+
+                # Providers can return parsed JSON, a JSON string, or text parts.
+                result = message.get("parsed")
+                if result is None and isinstance(content, dict):
+                    result = content
+                elif result is None and isinstance(content, list):
+                    text_parts = [
+                        part["text"]
+                        for part in content
+                        if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    ]
+                    result = json.loads("".join(text_parts))
+                elif result is None and isinstance(content, str):
+                    content = content.strip()
+                    if content.startswith("```") and content.endswith("```"):
+                        content = re.sub(
+                            r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE
+                        )
+                    try:
+                        result = json.loads(content)
+                    except json.JSONDecodeError:
+                        # Recover JSON if the provider adds a short explanation.
+                        match = re.search(r"\{.*\}", content, flags=re.DOTALL)
+                        if match is None:
+                            raise
+                        result = json.loads(match.group(0))
+
+                if not isinstance(result, dict):
+                    raise TypeError("resposta JSON ausente")
                 resolved = result["colors"]
-            except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+            except (
+                AttributeError,
+                KeyError,
+                IndexError,
+                TypeError,
+                json.JSONDecodeError,
+            ) as error:
                 raise RuntimeError(
                     "A resposta do OpenRouter veio em formato inválido."
                 ) from error
