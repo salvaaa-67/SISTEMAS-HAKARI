@@ -1159,31 +1159,68 @@ class Boost(commands.Cog):
                 message = choice["message"]
                 content = message.get("content")
 
-                # Providers can return parsed JSON, a JSON string, or text parts.
-                result = message.get("parsed")
-                if result is None and isinstance(content, dict):
-                    result = content
-                elif result is None and isinstance(content, list):
-                    text_parts = [
-                        part["text"]
-                        for part in content
-                        if isinstance(part, dict) and isinstance(part.get("text"), str)
-                    ]
-                    result = json.loads("".join(text_parts))
-                elif result is None and isinstance(content, str):
-                    content = content.strip()
-                    if content.startswith("```") and content.endswith("```"):
-                        content = re.sub(
-                            r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE
-                        )
+                def parse_color_result(value):
+                    if isinstance(value, dict):
+                        return value
+                    if isinstance(value, list):
+                        return {"colors": value}
+                    if not isinstance(value, str):
+                        return None
+
+                    text = value.strip()
+                    if text.startswith("```"):
+                        text = re.sub(
+                            r"^```(?:json)?\s*|\s*```$",
+                            "",
+                            text,
+                            flags=re.IGNORECASE,
+                        ).strip()
                     try:
-                        result = json.loads(content)
+                        parsed = json.loads(text)
                     except json.JSONDecodeError:
-                        # Recover JSON if the provider adds a short explanation.
-                        match = re.search(r"\{.*\}", content, flags=re.DOTALL)
-                        if match is None:
-                            raise
-                        result = json.loads(match.group(0))
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        return parsed
+                    if isinstance(parsed, list):
+                        return {"colors": parsed}
+
+                    # Some routed models follow the requested format but omit
+                    # the JSON wrapper (or add a short explanation around it).
+                    match = re.search(r"[\[{].*[\]}]", text, flags=re.DOTALL)
+                    if match is not None:
+                        try:
+                            parsed = json.loads(match.group(0))
+                        except json.JSONDecodeError:
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            return parsed
+                        if isinstance(parsed, list):
+                            return {"colors": parsed}
+
+                    hex_colors = re.findall(
+                        r"(?<![0-9a-fA-F])#[0-9a-fA-F]{6}(?![0-9a-fA-F])",
+                        text,
+                    )
+                    if hex_colors:
+                        return {"colors": hex_colors}
+                    return None
+
+                # Providers may return parsed JSON, JSON text, text parts, or
+                # the requested hex values directly.
+                result = parse_color_result(message.get("parsed"))
+                if result is None and isinstance(content, list):
+                    if all(isinstance(part, str) for part in content):
+                        result = parse_color_result(content)
+                    else:
+                        text_parts = [
+                            part["text"]
+                            for part in content
+                            if isinstance(part, dict)
+                            and isinstance(part.get("text"), str)
+                        ]
+                        result = parse_color_result("".join(text_parts))
+                elif result is None:
+                    result = parse_color_result(content)
 
                 if not isinstance(result, dict):
                     raise TypeError("resposta JSON ausente")
