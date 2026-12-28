@@ -521,29 +521,6 @@ class Music(commands.Cog):
         state.queue.insert(0, track)
         state.worker = asyncio.create_task(self._play_queue(guild, state))
 
-    async def _wait_for_dave_session(
-        self, voice: discord.VoiceClient, timeout: float = 10.0
-    ) -> None:
-        connection = getattr(voice, "_connection", None)
-        protocol_version = getattr(connection, "dave_protocol_version", 0)
-        if protocol_version <= 0:
-            return
-
-        deadline = asyncio.get_running_loop().time() + timeout
-        while not getattr(connection, "can_encrypt", False):
-            if not voice.is_connected():
-                raise RuntimeError(
-                    "A conexÃ£o de voz caiu durante a negociaÃ§Ã£o DAVE."
-                )
-            if asyncio.get_running_loop().time() >= deadline:
-                session = getattr(connection, "dave_session", None)
-                session_ready = bool(getattr(session, "ready", False))
-                raise RuntimeError(
-                    "A sessÃ£o DAVE do Discord nÃ£o ficou pronta "
-                    f"(protocolo={protocol_version}, sessÃ£o_pronta={session_ready})."
-                )
-            await asyncio.sleep(0.1)
-
     async def _play_queue(self, guild: discord.Guild, state: MusicState) -> None:
         while state.queue:
             voice = guild.voice_client
@@ -569,8 +546,6 @@ class Music(commands.Cog):
                 )
                 if generation != state.generation:
                     continue
-
-                await self._wait_for_dave_session(voice)
 
                 ffmpeg_options = FFMPEG_OPTIONS.copy()
                 header_lines = "".join(
